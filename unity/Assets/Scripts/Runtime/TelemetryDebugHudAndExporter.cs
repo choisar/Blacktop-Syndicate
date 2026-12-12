@@ -35,6 +35,7 @@ namespace Blacktop.Unity.Runtime
         private GUIStyle _badgeStyle;
         private GUIStyle _smallLabelStyle;
         private GUIStyle _headerStyle;
+        private GUIStyle _compactButtonStyle;
 
         private void Awake()
         {
@@ -189,6 +190,15 @@ namespace Blacktop.Unity.Runtime
                     normal = { textColor = Color.white }
                 };
             }
+
+            if (_compactButtonStyle == null)
+            {
+                _compactButtonStyle = new GUIStyle(GUI.skin.button)
+                {
+                    fontSize = 11,
+                    padding = new RectOffset(4, 4, 2, 2)
+                };
+            }
         }
 
         private void OnGUI()
@@ -267,9 +277,11 @@ namespace Blacktop.Unity.Runtime
             GUILayout.EndArea();
         }
 
+        private static float ComputeTopLeftPanelWidth() => Mathf.Min(488f, Screen.width * 0.45f);
+
         private void DrawTopLeftTelemetryPanel(VehicleSimulation sim, in VehiclePhysicalState s, PhysicsProfile p, CultureInfo inv)
         {
-            float panelW = Mathf.Min(455f, Screen.width * 0.44f);
+            float panelW = ComputeTopLeftPanelWidth();
             float panelH = Mathf.Min(360f, Screen.height - 24f);
             GUILayout.BeginArea(new Rect(14f, 14f, panelW, panelH), _cardStyle);
 
@@ -308,19 +320,19 @@ namespace Blacktop.Unity.Runtime
 
             GUILayout.Space(6f);
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Profile [Tab]", GUILayout.Height(24f)))
+            if (GUILayout.Button("Profile [Tab]", _compactButtonStyle, GUILayout.MinWidth(84f), GUILayout.Height(24f)))
                 bridge.TogglePhysicsProfile();
-            if (GUILayout.Button("Export [F9]", GUILayout.Height(24f)))
+            if (GUILayout.Button("Export [F9]", _compactButtonStyle, GUILayout.MinWidth(76f), GUILayout.Height(24f)))
                 ExportCurrentTelemetry();
-            if (GUILayout.Button("Reset [R]", GUILayout.Height(24f)))
+            if (GUILayout.Button("Reset [R]", _compactButtonStyle, GUILayout.MinWidth(66f), GUILayout.Height(24f)))
                 bridge.ResetToSpawn();
-            if (GUILayout.Button("Hide [F1]", GUILayout.Height(24f)))
+            if (GUILayout.Button("Hide [F1]", _compactButtonStyle, GUILayout.MinWidth(64f), GUILayout.Height(24f)))
                 _showTelemetryPanel = false;
-            if (GUILayout.Button(_showSetupDrawer ? "Setup [F2]*" : "Setup [F2]", GUILayout.Height(24f)))
+            if (GUILayout.Button(_showSetupDrawer ? "Setup [F2]*" : "Setup [F2]", _compactButtonStyle, GUILayout.MinWidth(74f), GUILayout.Height(24f)))
                 _showSetupDrawer = !_showSetupDrawer;
             GUILayout.EndHorizontal();
 
-            GUILayout.Label("Keys: WASD Drive | Space Handbrake | G/H Gadgets | F4-F6 Phase 2 | U Mute", _smallLabelStyle);
+            GUILayout.Label("Keys: WASD Drive | Space E-Brake | G/H/V/B Gadgets | F4-F6 Phase 2 | U Mute", _smallLabelStyle);
             GUILayout.Label(_lastExportStatus, _smallLabelStyle);
 
             GUILayout.EndArea();
@@ -329,7 +341,7 @@ namespace Blacktop.Unity.Runtime
         private void DrawLiveSetupDrawer(VehicleSimulation sim, CultureInfo inv)
         {
             VehicleSetup current = sim.Setup;
-            float leftX = _showTelemetryPanel ? Mathf.Min(455f, Screen.width * 0.44f) + 24f : 14f;
+            float leftX = _showTelemetryPanel ? ComputeTopLeftPanelWidth() + 24f : 14f;
             float drawerW = 290f;
             float topY = 14f;
             if (leftX + drawerW > Screen.width - 14f)

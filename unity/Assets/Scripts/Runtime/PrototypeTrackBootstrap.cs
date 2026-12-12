@@ -381,6 +381,18 @@ namespace Blacktop.Unity.Runtime
             Phase2DomainSessionController domainCtrl = vehicleControllerObj.AddComponent<Phase2DomainSessionController>();
             domainCtrl.bridge = bridge;
 
+            Phase2WorldEntitiesController worldEntities = vehicleControllerObj.AddComponent<Phase2WorldEntitiesController>();
+            worldEntities.bridge = bridge;
+            worldEntities.domainController = domainCtrl;
+
+            gadgetCtrl.worldEntities = worldEntities;
+
+            domainCtrl.worldEntities = worldEntities;
+            domainCtrl.gadgetController = gadgetCtrl;
+
+            audioCtrl.gadgetController = gadgetCtrl;
+            audioCtrl.domainController = domainCtrl;
+
             Phase2HudOverlay phase2Hud = vehicleControllerObj.AddComponent<Phase2HudOverlay>();
             phase2Hud.bridge = bridge;
             phase2Hud.gadgetController = gadgetCtrl;

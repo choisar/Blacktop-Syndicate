@@ -1,12 +1,18 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using Blacktop.Core.Domain.Garage;
+using Blacktop.Core.Domain.Heist;
 using Blacktop.Core.Domain.Insurance;
 using Blacktop.Core.Domain.Police;
+using Blacktop.Core.Domain.Race;
 using Blacktop.Core.Events;
+using Blacktop.Core.Gadgets;
 using Blacktop.Core.Math;
+using Blacktop.Core.Persistence;
 using Blacktop.Core.Physics;
+using Blacktop.Core.Profiles;
 using UnityEngine;
 
 namespace Blacktop.Unity.Runtime
@@ -39,6 +45,8 @@ namespace Blacktop.Unity.Runtime
         private const double OverheatWarningThresholdCelsius = 108.0;
 
         public VehicleSimulationBridge bridge;
+        public Phase2WorldEntitiesController worldEntities;
+        public VehicleGadgetController gadgetController;
 
         private readonly FactEventBus _factBus = new FactEventBus();
         private readonly PreImpactKinematicsRecorder _preImpactRecorder = new PreImpactKinematicsRecorder();
@@ -46,10 +54,12 @@ namespace Blacktop.Unity.Runtime
         private readonly InsuranceDomainService _insuranceService = new InsuranceDomainService();
         private readonly PrototypeCollisionIntentEvaluator _intentEvaluator = new PrototypeCollisionIntentEvaluator();
         private readonly GarageRecoveryAndReliefService _garageService = new GarageRecoveryAndReliefService();
+        private readonly RaceScrutineeringAndResultService _raceService = new RaceScrutineeringAndResultService();
 
-        private readonly StreetNotorietyState _playerNotoriety = new StreetNotorietyState(PlayerDriverId);
-        private readonly InsuranceRiskState _accountRisk = new InsuranceRiskState(PlayerAccountId);
-        private readonly PlayerGarageState _playerGarage;
+        private StreetNotorietyState _playerNotoriety = new StreetNotorietyState(PlayerDriverId);
+        private InsuranceRiskState _accountRisk = new InsuranceRiskState(PlayerAccountId);
+        private PlayerGarageState _playerGarage;
+        private RaceCompetitionState _raceState = new RaceCompetitionState(PlayerDriverId);
 
         private readonly List<PursuitTargetSnapshot> _rivalSnapshots = new List<PursuitTargetSnapshot>
         {
@@ -67,6 +77,8 @@ namespace Blacktop.Unity.Runtime
         private bool _initialized;
         private bool _subscribedToBridge;
         private bool _pursuitActive;
+        private bool _wasWorldPursuitActive;
+        private HeistMissionStatus _lastObservedHeistStatus = HeistMissionStatus.Inactive;
         private int _selectedTotalPoliceUnits = 6;
         private int _nextEventSeq;
         private int _reliefGrantCounter;
@@ -108,8 +120,18 @@ namespace Blacktop.Unity.Runtime
         public IReadOnlyList<string> EventFeed => _eventFeed;
         public IReadOnlyDictionary<string, int> LastPoliceAllocation => _lastPoliceAllocation;
         public CoverageClaimResult LastClaimResult => _lastClaimResult;
+        public RaceCompetitionState RaceState => _raceState;
+        public ScrutineeringResult LastScrutineeringResult { get; private set; }
+        public RaceFinishRecord LastRaceFinish { get; private set; }
+        public bool IsOfficialRaceActive { get; private set; }
+        public bool IsIllegalRaceActive { get; private set; }
+        public bool IsFreeLoanerPveActive { get; private set; }
+        public string LastPersistenceStatus { get; private set; } = string.Empty;
+        public bool HasActiveWarningBeep => _activeWarnings.Count > 0;
 
-        public bool PursuitActive => _pursuitActive;
+        public bool PursuitActive =>
+            _pursuitActive ||
+            (worldEntities != null && worldEntities.PursuitRuntime != null && worldEntities.PursuitRuntime.IsActive);
         public int SelectedTotalPoliceUnits
         {
             get => _selectedTotalPoliceUnits;
@@ -133,6 +155,10 @@ namespace Blacktop.Unity.Runtime
 
             if (bridge == null)
                 bridge = GetComponent<VehicleSimulationBridge>();
+            if (worldEntities == null)
+                worldEntities = GetComponent<Phase2WorldEntitiesController>();
+            if (gadgetController == null)
+                gadgetController = GetComponent<VehicleGadgetController>();
 
             SubscribeFactBus();
             _garageService.Subscribe(_factBus, _playerGarage);
@@ -149,6 +175,36 @@ namespace Blacktop.Unity.Runtime
         private void OnDestroy()
         {
             UnsubscribeBridge();
+        }
+
+        private void Update()
+        {
+            if (worldEntities != null)
+            {
+                if (worldEntities.PursuitRuntime != null)
+                {
+                    bool isWorldPursuitActive = worldEntities.PursuitRuntime.IsActive;
+                    if (_wasWorldPursuitActive && !isWorldPursuitActive)
+                    {
+                        _pursuitActive = false;
+                        RefreshPoliceAllocation();
+                    }
+                    _wasWorldPursuitActive = isWorldPursuitActive;
+                }
+
+                if (worldEntities.HeistRuntime != null)
+                {
+                    HeistMissionStatus status = worldEntities.HeistRuntime.Status;
+                    if (_lastObservedHeistStatus == HeistMissionStatus.InProgress && status == HeistMissionStatus.Completed)
+                    {
+                        AppendFeed(string.Format(
+                            CultureInfo.InvariantCulture,
+                            "[HEIST] Armored convoy immobilized! +{0} Cr awarded.",
+                            worldEntities.HeistRuntime.RewardCredits));
+                    }
+                    _lastObservedHeistStatus = status;
+                }
+            }
         }
 
         public void RefreshPoliceAllocation()
@@ -170,6 +226,166 @@ namespace Blacktop.Unity.Runtime
                 : "[PURSUIT] Pursuit stood down.");
         }
 
+        public void StartLiveAiPursuit()
+        {
+            _pursuitActive = true;
+            worldEntities?.StartLivePursuit(_selectedTotalPoliceUnits);
+            RefreshPoliceAllocation();
+            AppendFeed(string.Format(
+                CultureInfo.InvariantCulture,
+                "[PURSUIT] Live AI pursuit active ({0} units deployed).",
+                _selectedTotalPoliceUnits));
+        }
+
+        public void StopLiveAiPursuit()
+        {
+            _pursuitActive = false;
+            _wasWorldPursuitActive = false;
+            worldEntities?.StopLivePursuit();
+            RefreshPoliceAllocation();
+            AppendFeed("[PURSUIT] Live AI pursuit stood down.");
+        }
+
+        public void StartLiveHeistMission()
+        {
+            if (bridge != null && !bridge.IsStreetActionActive)
+                bridge.TogglePhysicsProfile();
+
+            worldEntities?.StartHeistMission(withPoliceEscort: true);
+            _lastObservedHeistStatus = worldEntities != null && worldEntities.HeistRuntime != null
+                ? worldEntities.HeistRuntime.Status
+                : HeistMissionStatus.Inactive;
+            AppendFeed("[HEIST] Armored convoy heist started (STREET_ACTION, police escort active).");
+        }
+
+        public void AbortLiveHeistMission()
+        {
+            worldEntities?.AbortHeistMission();
+            AppendFeed("[HEIST] Convoy heist aborted.");
+        }
+
+        public ScrutineeringResult RunOfficialScrutineeringCheck()
+        {
+            if (bridge == null || bridge.Simulation == null)
+            {
+                AppendFeed("[RACE] Scrutineering unavailable: VehicleSimulation not initialized.");
+                return null;
+            }
+
+            VehicleConditionSnapshot condition = VehicleConditionSnapshot.FromSimulation(bridge.Simulation, ActiveVehicleId);
+            IReadOnlyList<MountedGadgetSpec> mountedGadgets = gadgetController != null
+                ? gadgetController.GetActiveMountedSpecsSnapshot()
+                : Array.Empty<MountedGadgetSpec>();
+            OfficialRaceClassRules rules = OfficialRaceClassRules.CreatePrototypeStreetClassRules();
+
+            ScrutineeringResult result = _raceService.EvaluateOfficialScrutineering(condition, mountedGadgets, rules);
+            LastScrutineeringResult = result;
+
+            if (result.Passed)
+            {
+                AppendFeed(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "[RACE] Scrutineering PASSED ({0}: Wear {1:F1}%, Dmg {2:F1}%).",
+                    condition.VehicleId,
+                    condition.MaxTireWearNormalized * 100.0,
+                    condition.StructuralDamageNormalized * 100.0));
+            }
+            else
+            {
+                AppendFeed($"[RACE] Scrutineering FAILED: {string.Join(" | ", result.FailureReasons)}");
+            }
+
+            return result;
+        }
+
+        public bool StartOfficialRace()
+        {
+            ScrutineeringResult result = RunOfficialScrutineeringCheck();
+            if (result == null || !result.Passed)
+            {
+                IsOfficialRaceActive = false;
+                return false;
+            }
+
+            if (bridge != null && bridge.IsStreetActionActive)
+                bridge.TogglePhysicsProfile();
+
+            IsIllegalRaceActive = false;
+            IsOfficialRaceActive = true;
+            AppendFeed("[RACE] Official race started (COMPETITIVE profile, grid condition preserved).");
+            return true;
+        }
+
+        public void StartIllegalRace()
+        {
+            if (bridge != null && !bridge.IsStreetActionActive)
+                bridge.TogglePhysicsProfile();
+
+            IsOfficialRaceActive = false;
+            IsIllegalRaceActive = true;
+            AppendFeed("[RACE] Illegal street race started (STREET_ACTION profile).");
+        }
+
+        public RaceFinishRecord FinishActiveRace(int position = 1)
+        {
+            if (!IsOfficialRaceActive && !IsIllegalRaceActive)
+            {
+                AppendFeed("[RACE] No active race to finish.");
+                return null;
+            }
+
+            int safePosition = System.Math.Max(1, position);
+            double elapsed = GetCurrentElapsedSeconds();
+            string vehicleId = ActiveVehicleId;
+            RaceFinishRecord record;
+
+            if (IsOfficialRaceActive)
+            {
+                record = _raceService.RecordOfficialRaceFinish(
+                    state: _raceState,
+                    raceId: NextEventId("race_off"),
+                    vehicleId: vehicleId,
+                    position: safePosition,
+                    elapsedSeconds: elapsed,
+                    cleanLapsDelta: 1,
+                    conductIncidents: 0);
+
+                AppendFeed(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "[RACE] Official finish P{0} ({1}) | PlacementLocked={2} | Safety={3:F2}",
+                    record.Position,
+                    record.RaceId,
+                    record.PlacementLocked,
+                    _raceState.PrototypeSafetyRating));
+            }
+            else
+            {
+                bool activePolicePursuit = PursuitActive ||
+                    (worldEntities != null && worldEntities.PursuitRuntime != null && worldEntities.PursuitRuntime.IsActive);
+
+                record = _raceService.RecordIllegalRaceFinish(
+                    state: _raceState,
+                    raceId: NextEventId("race_ill"),
+                    vehicleId: vehicleId,
+                    position: safePosition,
+                    elapsedSeconds: elapsed,
+                    activePolicePursuit: activePolicePursuit);
+
+                AppendFeed(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "[RACE] Illegal finish P{0} ({1}) | PlacementLocked={2} | PursuitContinues={3}",
+                    record.Position,
+                    record.RaceId,
+                    record.PlacementLocked,
+                    record.PursuitContinuesPostFinish));
+            }
+
+            LastRaceFinish = record;
+            IsOfficialRaceActive = false;
+            IsIllegalRaceActive = false;
+            return record;
+        }
+
         public void TriggerPursuitEscape()
         {
             double elapsed = GetCurrentElapsedSeconds();
@@ -182,6 +398,8 @@ namespace Blacktop.Unity.Runtime
             _factBus.Publish(fact);
             _pursuitService.HandlePursuitAbandoned(fact, _playerNotoriety);
             _pursuitActive = false;
+            _wasWorldPursuitActive = false;
+            worldEntities?.StopLivePursuit();
             RefreshPoliceAllocation();
         }
 
@@ -231,6 +449,8 @@ namespace Blacktop.Unity.Runtime
                     impoundReleaseFeeCredits: DefaultImpoundReleaseFeeCredits);
 
                 _pursuitActive = false;
+                _wasWorldPursuitActive = false;
+                worldEntities?.StopLivePursuit();
                 RefreshPoliceAllocation();
             }
         }
@@ -418,7 +638,13 @@ namespace Blacktop.Unity.Runtime
                 GetCurrentTick(),
                 GetCurrentElapsedSeconds());
             if (!ok)
+            {
                 AppendFeed($"[GARAGE] Repair failed for {vehicleId} (credits or status).");
+            }
+            else if (bridge != null && bridge.Simulation != null && string.Equals(vehicleId, ActiveVehicleId, StringComparison.Ordinal))
+            {
+                bridge.Simulation.RestorePersistedCondition(0.0, 0.0, 0.0, 0.0, 0.0);
+            }
             return ok;
         }
 
@@ -434,14 +660,177 @@ namespace Blacktop.Unity.Runtime
             AppendFeed($"[GARAGE] Salvage {vehicleId}: Allowed={res.Allowed}, Payout={res.PayoutCredits} Cr, AftermarketRecovered={res.RecoveredAftermarketParts.Count}");
         }
 
+        public bool EnterFreeLoanerPveRun()
+        {
+            if (_playerGarage.OperableOwnedVehicleCount != 0)
+            {
+                AppendFeed("[GARAGE] Free Stock Loaner unavailable: operable owned vehicle already exists.");
+                return false;
+            }
+
+            IsFreeLoanerPveActive = true;
+            if (bridge != null)
+                bridge.ResetToSpawn();
+            AppendFeed("[GARAGE] Entered lowest-tier PvE with Free Stock Loaner.");
+            return true;
+        }
+
+        public OwnedVehicleRecord CompleteFreeLoanerPveRun()
+        {
+            IsFreeLoanerPveActive = false;
+            return ClearLowestTierPveWithFreeLoaner();
+        }
+
         public OwnedVehicleRecord ClearLowestTierPveWithFreeLoaner()
         {
-            string reliefId = $"veh_relief_{++_reliefGrantCounter:D2}";
+            string reliefId;
+            do
+            {
+                reliefId = $"veh_relief_{++_reliefGrantCounter:D2}";
+            }
+            while (_playerGarage.FindVehicle(reliefId) != null);
+
             OwnedVehicleRecord granted = _garageService.RecordLowestTierPveClear(_playerGarage, reliefId);
             AppendFeed(granted != null
                 ? $"[GARAGE] ReliefGrant awarded: {granted.VehicleId} (0 resale/scrap, non-transferable stock)."
                 : "[GARAGE] PvE cleared (no ReliefGrant: operable owned vehicle already exists).");
             return granted;
+        }
+
+        public bool SaveGarageSnapshot()
+        {
+            try
+            {
+                List<PersistedVehicleCondition> conditions = new List<PersistedVehicleCondition>(1);
+                if (bridge != null && bridge.Simulation != null)
+                {
+                    VehiclePhysicalState simState = bridge.Simulation.CurrentState;
+                    string condVehicleId = !string.IsNullOrEmpty(ActiveVehicleId)
+                        ? ActiveVehicleId
+                        : bridge.Simulation.Spec.VehicleId;
+                    conditions.Add(new PersistedVehicleCondition(
+                        vehicleId: condVehicleId,
+                        cumulativeStructuralDamageNormalized: simState.CumulativeStructuralDamageNormalized,
+                        flWear: simState.FrontLeft.WearNormalized,
+                        frWear: simState.FrontRight.WearNormalized,
+                        rlWear: simState.RearLeft.WearNormalized,
+                        rrWear: simState.RearRight.WearNormalized));
+                }
+
+                GaragePersistenceSnapshot snapshot = new GaragePersistenceSnapshot(
+                    garage: _playerGarage,
+                    notoriety: _playerNotoriety,
+                    accountRisk: _accountRisk,
+                    raceState: _raceState,
+                    activeWarnings: _activeWarnings,
+                    vehicleConditions: conditions);
+
+                string fullPath = GetGarageSaveFilePath();
+                string dir = Path.GetDirectoryName(fullPath);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
+
+                File.WriteAllText(fullPath, GaragePersistenceSerializer.Serialize(snapshot));
+                LastPersistenceStatus = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Saved garage_save.json ({0} Cr, {1} vehicles).",
+                    _playerGarage.Credits,
+                    _playerGarage.Vehicles.Count);
+                AppendFeed($"[SAVE] {LastPersistenceStatus}");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LastPersistenceStatus = $"Save failed: {ex.Message}";
+                AppendFeed($"[SAVE] {LastPersistenceStatus}");
+                return false;
+            }
+        }
+
+        public bool LoadGarageSnapshot()
+        {
+            try
+            {
+                string fullPath = GetGarageSaveFilePath();
+                if (!File.Exists(fullPath))
+                {
+                    LastPersistenceStatus = "No garage_save.json found to load.";
+                    AppendFeed($"[SAVE] {LastPersistenceStatus}");
+                    return false;
+                }
+
+                string json = File.ReadAllText(fullPath);
+                GaragePersistenceSnapshot snapshot = GaragePersistenceSerializer.Deserialize(json);
+
+                _playerGarage = snapshot.Garage;
+                _playerNotoriety = snapshot.Notoriety;
+                _accountRisk = snapshot.AccountRisk;
+                _raceState = snapshot.RaceState;
+
+                _activeWarnings.Clear();
+                for (int i = 0; i < snapshot.ActiveWarnings.Count; i++)
+                    _activeWarnings.Add(snapshot.ActiveWarnings[i]);
+
+                _inDriveOverheatWarningIssued = false;
+                for (int i = 0; i < _activeWarnings.Count; i++)
+                {
+                    if (!_activeWarnings[i].IssuedInGarageBeforeDeparture &&
+                        _activeWarnings[i].Subsystem == MechanicalSubsystem.Cooling)
+                    {
+                        _inDriveOverheatWarningIssued = true;
+                        break;
+                    }
+                }
+
+                _garageService.RegisterGarage(_playerGarage);
+                RefreshPoliceAllocation();
+
+                if (bridge != null && bridge.Simulation != null && snapshot.VehicleConditions.Count > 0)
+                {
+                    PersistedVehicleCondition cond = null;
+                    string activeId = ActiveVehicleId;
+                    for (int i = 0; i < snapshot.VehicleConditions.Count; i++)
+                    {
+                        if (string.Equals(snapshot.VehicleConditions[i].VehicleId, activeId, StringComparison.Ordinal))
+                        {
+                            cond = snapshot.VehicleConditions[i];
+                            break;
+                        }
+                    }
+
+                    if (cond == null)
+                        cond = snapshot.VehicleConditions[0];
+
+                    bridge.Simulation.RestorePersistedCondition(
+                        cond.CumulativeStructuralDamageNormalized,
+                        cond.FlWear,
+                        cond.FrWear,
+                        cond.RlWear,
+                        cond.RrWear);
+                }
+
+                LastPersistenceStatus = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Loaded garage_save.json ({0} Cr, {1} vehicles, Noto {2:F0}, Risk {3:F1}).",
+                    _playerGarage.Credits,
+                    _playerGarage.Vehicles.Count,
+                    _playerNotoriety.StreetNotoriety,
+                    _accountRisk.InsuranceRiskScore);
+                AppendFeed($"[SAVE] {LastPersistenceStatus}");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LastPersistenceStatus = $"Load failed: {ex.Message}";
+                AppendFeed($"[SAVE] {LastPersistenceStatus}");
+                return false;
+            }
+        }
+
+        private static string GetGarageSaveFilePath()
+        {
+            string projectRoot = Directory.GetParent(Application.dataPath)?.FullName ?? Application.persistentDataPath;
+            return Path.Combine(projectRoot, "TelemetryExports", "garage_save.json");
         }
 
         private void HandleSimulationStepped(VehicleSimulation sim, VehicleInputFrame input)

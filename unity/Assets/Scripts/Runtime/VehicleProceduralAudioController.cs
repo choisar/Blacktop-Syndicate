@@ -14,6 +14,8 @@ namespace Blacktop.Unity.Runtime
         private const float TwoPi = 6.28318530718f;
 
         public VehicleSimulationBridge bridge;
+        public VehicleGadgetController gadgetController;
+        public Phase2DomainSessionController domainController;
         [Range(0f, 1f)] public float masterVolume = 0.8f;
         public KeyCode muteKey = KeyCode.U;
 
@@ -33,6 +35,11 @@ namespace Blacktop.Unity.Runtime
         private volatile bool _grounded = true;
         private volatile bool _muted;
         private volatile float _collisionImpulse;
+        private volatile float _harpoonTension01;
+        private volatile bool _winchReeling;
+        private volatile float _sirenLevel01;
+        private volatile bool _warningBeepActive;
+        private volatile int _harpoonSnapCounter;
 
         // ---- Audio-thread -> main-thread meters ----
         private volatile float _engineLevel;
@@ -48,13 +55,18 @@ namespace Blacktop.Unity.Runtime
         private AudioClip _silentClip;
         private float _sampleRate = 48000f;
         private bool _dspReady;
+        private bool _wasHarpoonBrokenMain;
 
         // ---- Audio-thread private DSP state ----
         private float _rpmS = 900f, _loadS, _speedS, _throttleS, _frontS, _rearS, _nitroS, _groundS = 1f, _masterS, _gateS = 1f;
+        private float _harpoonTensionS, _winchS, _sirenS, _warnS;
         private float _phase, _phaseSub, _phaseWhine, _phaseSquealF, _phaseSquealR, _phaseWobble, _phaseLimiter, _phaseFlutter;
-        private float _dipEnv, _blowEnv, _blipEnv, _shiftMeterEnv, _impactEnv;
+        private float _phaseWinch, _phaseHarpoon, _phaseSiren, _phaseSirenLfo, _phaseWarn, _phaseWarnGate;
+        private float _dipEnv, _blowEnv, _blipEnv, _shiftMeterEnv, _impactEnv, _snapEnv;
         private int _lastShiftSeen;
         private bool _shiftInit;
+        private int _lastSnapSeen;
+        private bool _snapInit;
         private uint _rng = 2463534242u;
         private float _lpIntake, _lpRumble, _lpWind, _lpNitro, _lpImpact;
         private float _impactCooldownRemaining;
@@ -113,6 +125,21 @@ namespace Blacktop.Unity.Runtime
             if (_source != null && !_source.isPlaying && isActiveAndEnabled)
                 _source.Play();
 
+            if (gadgetController == null)
+                gadgetController = GetComponent<VehicleGadgetController>();
+            if (domainController == null)
+                domainController = GetComponent<Phase2DomainSessionController>();
+
+            _harpoonTension01 = gadgetController != null ? Mathf.Clamp01(gadgetController.HarpoonTensionNormalized) : 0f;
+            _winchReeling = gadgetController != null && gadgetController.IsWinchActive;
+            _sirenLevel01 = (domainController != null && domainController.PursuitActive) ? 1f : 0f;
+            _warningBeepActive = domainController != null && domainController.HasActiveWarningBeep;
+
+            bool brokenNow = gadgetController != null && gadgetController.IsHarpoonBroken;
+            if (brokenNow && !_wasHarpoonBrokenMain)
+                _harpoonSnapCounter++;
+            _wasHarpoonBrokenMain = brokenNow;
+
             if (bridge == null || bridge.Simulation == null)
                 return;
 
@@ -166,6 +193,11 @@ namespace Blacktop.Unity.Runtime
             float tMaster = _muted ? 0f : masterVolume;
             int shiftCounter = _shiftCounter;
             int shiftDir = _lastShiftDir;
+            float tHarpoonTension = _harpoonTension01;
+            float tWinch = _winchReeling ? 1f : 0f;
+            float tSiren = _sirenLevel01;
+            float tWarn = _warningBeepActive ? 1f : 0f;
+            int snapCounter = _harpoonSnapCounter;
 
             if (!_shiftInit)
             {
@@ -183,6 +215,17 @@ namespace Blacktop.Unity.Runtime
                     _blipEnv = 1f;
             }
 
+            if (!_snapInit)
+            {
+                _lastSnapSeen = snapCounter;
+                _snapInit = true;
+            }
+            else if (snapCounter != _lastSnapSeen)
+            {
+                _lastSnapSeen = snapCounter;
+                _snapEnv = 1f;
+            }
+
             float aFast = Coef(0.004f, invSr);
             float aRpm = Coef(0.035f, invSr);
             float aLoad = Coef(0.07f, invSr);
@@ -197,6 +240,7 @@ namespace Blacktop.Unity.Runtime
             float blipDecay = Mathf.Exp(-invSr / 0.16f);
             float meterDecay = Mathf.Exp(-invSr / 0.25f);
             float impactDecay = Mathf.Exp(-invSr / 0.14f);
+            float snapDecay = Mathf.Exp(-invSr / 0.08f);
 
             int frames = data.Length / channels;
             float impulseNow = _collisionImpulse;
@@ -223,12 +267,17 @@ namespace Blacktop.Unity.Runtime
                 _nitroS += (tNitro - _nitroS) * aNitro;
                 _groundS += ((grounded ? 1f : 0f) - _groundS) * aGround;
                 _masterS += (tMaster - _masterS) * aMaster;
+                _harpoonTensionS += (tHarpoonTension - _harpoonTensionS) * aFast;
+                _winchS += (tWinch - _winchS) * aLoad;
+                _sirenS += (tSiren - _sirenS) * aLoad;
+                _warnS += (tWarn - _warnS) * aFast;
 
                 _dipEnv *= dipDecay;
                 _blowEnv *= blowDecay;
                 _blipEnv *= blipDecay;
                 _shiftMeterEnv *= meterDecay;
                 _impactEnv *= impactDecay;
+                _snapEnv *= snapDecay;
 
                 float noise = NextNoise();
 
@@ -361,8 +410,55 @@ namespace Blacktop.Unity.Runtime
                     impactThud = _lpImpact * _impactEnv * 0.85f;
                 }
 
+                // ---------------- Phase 2 Tactical & Domain Audio Layers ----------------
+                float winchHum = 0f;
+                if (_winchS > 0.002f)
+                {
+                    _phaseWinch += 148f * invSr;
+                    if (_phaseWinch >= 1f) _phaseWinch -= 1f;
+                    winchHum = (0.65f * Mathf.Sin(_phaseWinch * TwoPi)
+                        + 0.25f * Mathf.Sin(_phaseWinch * TwoPi * 2f)
+                        + 0.10f * Mathf.Sin(_phaseWinch * TwoPi * 4f)) * _winchS * 0.065f;
+                }
+
+                float harpoonWhine = 0f;
+                if (_harpoonTensionS > 0.02f)
+                {
+                    float harpoonFreq = 340f + 580f * _harpoonTensionS;
+                    _phaseHarpoon += harpoonFreq * invSr;
+                    if (_phaseHarpoon >= 1f) _phaseHarpoon -= 1f;
+                    harpoonWhine = (0.75f * Mathf.Sin(_phaseHarpoon * TwoPi)
+                        + 0.25f * Mathf.Sin(_phaseHarpoon * TwoPi * 2f)) * (_harpoonTensionS * _harpoonTensionS) * 0.075f;
+                }
+
+                float harpoonSnap = _snapEnv > 0.002f ? noise * _snapEnv * 0.35f : 0f;
+
+                float policeSiren = 0f;
+                if (_sirenS > 0.002f)
+                {
+                    _phaseSirenLfo += 1.55f * invSr;
+                    if (_phaseSirenLfo >= 1f) _phaseSirenLfo -= 1f;
+                    float sirenFreq = _phaseSirenLfo < 0.5f ? 780f : 585f;
+                    _phaseSiren += sirenFreq * invSr;
+                    if (_phaseSiren >= 1f) _phaseSiren -= 1f;
+                    float sirenTone = Mathf.Sin(_phaseSiren * TwoPi) + 0.18f * Mathf.Sin(_phaseSiren * TwoPi * 3f);
+                    policeSiren = sirenTone * 0.08f * _sirenS;
+                }
+
+                float warningChirp = 0f;
+                if (_warnS > 0.002f)
+                {
+                    _phaseWarnGate += 2.0f * invSr;
+                    if (_phaseWarnGate >= 1f) _phaseWarnGate -= 1f;
+                    _phaseWarn += 1480f * invSr;
+                    if (_phaseWarn >= 1f) _phaseWarn -= 1f;
+                    float chirpGate = (_phaseWarnGate < 0.14f || (_phaseWarnGate >= 0.22f && _phaseWarnGate < 0.36f)) ? 1f : 0f;
+                    warningChirp = Mathf.Sin(_phaseWarn * TwoPi) * chirpGate * _warnS * 0.06f;
+                }
+
                 float tireSum = rumble + scrub + squeal;
-                float mix = engine + whine + nitro + blow + tireSum + wind + impactThud;
+                float mix = engine + whine + nitro + blow + tireSum + wind + impactThud
+                    + winchHum + harpoonWhine + harpoonSnap + policeSiren + warningChirp;
 
                 float outS = Tanh(mix * _masterS * 1.1f);
                 if (outS > 1f) outS = 1f; else if (outS < -1f) outS = -1f;

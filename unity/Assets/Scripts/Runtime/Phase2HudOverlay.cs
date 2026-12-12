@@ -4,7 +4,9 @@ using System.Globalization;
 using System.IO;
 using Blacktop.Core.Diagnostics;
 using Blacktop.Core.Domain.Garage;
+using Blacktop.Core.Domain.Heist;
 using Blacktop.Core.Domain.Insurance;
+using Blacktop.Core.Domain.Race;
 using Blacktop.Core.Events;
 using Blacktop.Core.Math;
 using Blacktop.Core.Physics;
@@ -24,9 +26,10 @@ namespace Blacktop.Unity.Runtime
     public enum Phase2DomainSubTab
     {
         Police = 0,
-        Insurance = 1,
-        Garage = 2,
-        FactLog = 3
+        HeistRace = 1,
+        Insurance = 2,
+        Garage = 3,
+        FactLog = 4
     }
 
     /// <summary>
@@ -61,6 +64,8 @@ namespace Blacktop.Unity.Runtime
         private GUIStyle _headerStyle;
         private GUIStyle _badgeStyle;
         private GUIStyle _smallStyle;
+        private GUIStyle _subTabStyle;
+        private Phase2WorldEntitiesController _cachedWorldEntities;
 
         public Phase2HudTab ActiveTab => _activeTab;
         public NpcEngineerDiagnosisReport LatestDiagnosis => _latestDiagnosis;
@@ -139,6 +144,16 @@ namespace Blacktop.Unity.Runtime
                 gadgetController = GetComponent<VehicleGadgetController>();
             if (domainController == null)
                 domainController = GetComponent<Phase2DomainSessionController>();
+            _cachedWorldEntities = GetComponent<Phase2WorldEntitiesController>();
+        }
+
+        private Phase2WorldEntitiesController ResolveWorldEntities()
+        {
+            if (domainController != null && domainController.worldEntities != null)
+                return domainController.worldEntities;
+            if (_cachedWorldEntities == null)
+                _cachedWorldEntities = GetComponent<Phase2WorldEntitiesController>();
+            return _cachedWorldEntities;
         }
 
         private void OnDestroy()
@@ -213,6 +228,15 @@ namespace Blacktop.Unity.Runtime
                     normal = { textColor = new Color(0.86f, 0.90f, 0.96f) }
                 };
             }
+
+            if (_subTabStyle == null)
+            {
+                _subTabStyle = new GUIStyle(GUI.skin.button)
+                {
+                    fontSize = 11,
+                    padding = new RectOffset(4, 4, 2, 2)
+                };
+            }
         }
 
         private void OnGUI()
@@ -232,7 +256,7 @@ namespace Blacktop.Unity.Runtime
 
         private void DrawBottomLeftDock(CultureInfo inv)
         {
-            const float w = 418f;
+            const float w = 424f;
             const float h = 104f;
             float x = 14f;
             float y = Screen.height - h - 14f;
@@ -243,7 +267,11 @@ namespace Blacktop.Unity.Runtime
             bool tacticalOk = gadgetController != null && gadgetController.IsTacticalAllowed;
             string harpoonTxt = !tacticalOk
                 ? "LOCKED"
-                : (gadgetController.IsHarpoonBroken ? "SNAPPED" : (gadgetController.IsHarpoonActive ? "LATCHED" : "RDY"));
+                : (gadgetController.IsHarpoonBroken
+                    ? "SNAPPED"
+                    : (gadgetController.IsV2VTetherAttached
+                        ? "V2V"
+                        : (gadgetController.IsHarpoonActive ? "LATCHED" : "RDY")));
             string winchTxt = !tacticalOk
                 ? "LOCKED"
                 : (gadgetController.IsWinchActive ? "REELING" : "RDY");
@@ -276,7 +304,7 @@ namespace Blacktop.Unity.Runtime
             GUILayout.BeginHorizontal();
             if (GUILayout.Button(_activeTab == Phase2HudTab.Engineer ? "[F4] Engineer*" : "[F4] Engineer", GUILayout.Height(24f)))
                 SetActiveTab(Phase2HudTab.Engineer);
-            if (GUILayout.Button(_activeTab == Phase2HudTab.Domain ? "[F5] Police/Ins*" : "[F5] Police/Ins", GUILayout.Height(24f)))
+            if (GUILayout.Button(_activeTab == Phase2HudTab.Domain ? "[F5] Domain*" : "[F5] Domain", GUILayout.Height(24f)))
                 SetActiveTab(Phase2HudTab.Domain);
             if (GUILayout.Button(_activeTab == Phase2HudTab.Gadgets ? "[F6] Gadgets*" : "[F6] Gadgets", GUILayout.Height(24f)))
                 SetActiveTab(Phase2HudTab.Gadgets);
@@ -293,16 +321,31 @@ namespace Blacktop.Unity.Runtime
         private void DrawTopCenterDynamicStrip(CultureInfo inv)
         {
             bool pursuit = domainController != null && domainController.PursuitActive;
-            bool cableActive = gadgetController != null && (gadgetController.IsHarpoonActive || gadgetController.IsWinchActive);
+            bool v2vAttached = gadgetController != null && gadgetController.IsV2VTetherAttached;
+            bool cableActive = gadgetController != null && (gadgetController.IsHarpoonActive || gadgetController.IsWinchActive || v2vAttached);
             bool snapNotice = gadgetController != null && gadgetController.HarpoonSnapNoticeTimer > 0f;
 
             if (!pursuit && !cableActive && !snapNotice)
                 return;
 
-            float w = 380f;
-            float h = 42f;
-            float x = (Screen.width - w) * 0.5f;
-            float y = 14f;
+            float w;
+            float x;
+            if (Screen.width >= 1200f)
+            {
+                float leftClear = 476f;
+                float rightClear = Screen.width - 368f;
+                float gap = Mathf.Max(260f, rightClear - leftClear);
+                w = Mathf.Min(436f, gap);
+                x = leftClear + (gap - w) * 0.5f;
+            }
+            else
+            {
+                w = Mathf.Min(420f, Screen.width - 40f);
+                x = (Screen.width - w) * 0.5f;
+            }
+
+            const float h = 52f;
+            const float y = 14f;
 
             GUILayout.BeginArea(new Rect(x, y, w, h), _cardStyle);
             Color prev = GUI.color;
@@ -323,10 +366,37 @@ namespace Blacktop.Unity.Runtime
                 GUILayout.Label(
                     string.Format(
                         inv,
-                        "POLICE PURSUIT ACTIVE | Units on Player: {0} / {1}  (Notoriety {2:F0})",
+                        "POLICE PURSUIT ACTIVE | Player Units: {0} / {1}  (Notoriety {2:F0})",
                         playerUnits,
                         domainController.SelectedTotalPoliceUnits,
                         domainController.PlayerNotoriety.StreetNotoriety),
+                    _badgeStyle);
+
+                Phase2WorldEntitiesController worldEntities = ResolveWorldEntities();
+                if (worldEntities != null && worldEntities.PursuitRuntime != null && worldEntities.PursuitRuntime.IsActive)
+                {
+                    double nearest = (double)worldEntities.NearestPoliceDistanceMeters;
+                    string distStr = double.IsInfinity(nearest) || double.IsNaN(nearest)
+                        ? "--"
+                        : string.Format(inv, "{0:F1} m", nearest);
+                    double escPct = System.Math.Max(0.0, System.Math.Min(1.0, (double)worldEntities.EscapeProgressNormalized)) * 100.0;
+                    GUILayout.Label(
+                        string.Format(inv, "Live AI: {0} units  |  Nearest: {1}  |  Escape: {2:F0}%", worldEntities.ActivePoliceCount, distStr, escPct),
+                        _smallStyle);
+                }
+            }
+            else if (v2vAttached && gadgetController != null)
+            {
+                GUI.color = new Color(0.30f, 0.94f, 1.0f);
+                string targetLabel = string.IsNullOrEmpty(gadgetController.ActiveV2VTargetLabel)
+                    ? "Target"
+                    : gadgetController.ActiveV2VTargetLabel;
+                GUILayout.Label(
+                    string.Format(
+                        inv,
+                        "V2V TETHER: {0}  |  Tension: {1:F0}%",
+                        targetLabel,
+                        (double)gadgetController.HarpoonTensionNormalized * 100.0),
                     _badgeStyle);
             }
             else if (cableActive && gadgetController != null)
@@ -344,20 +414,34 @@ namespace Blacktop.Unity.Runtime
 
         private void DrawCenteredDrawer(CultureInfo inv)
         {
-            float w = Mathf.Min(560f, Screen.width - 40f);
-            float h = Mathf.Clamp(Screen.height - 280f, 300f, 460f);
-            float x = (Screen.width - w) * 0.5f;
-            float y = 142f;
+            float w;
+            float x;
+            if (Screen.width >= 1200f)
+            {
+                float leftClear = 476f;
+                float rightClear = Screen.width - 368f;
+                float gap = Mathf.Max(320f, rightClear - leftClear);
+                w = Mathf.Min(560f, gap);
+                x = leftClear + (gap - w) * 0.5f;
+            }
+            else
+            {
+                w = Mathf.Min(520f, Screen.width - 40f);
+                x = (Screen.width - w) * 0.5f;
+            }
+
+            float y = 74f;
+            float h = Mathf.Clamp(Screen.height - 196f, 280f, 520f);
 
             GUILayout.BeginArea(new Rect(x, y, w, h), _cardStyle);
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button(_activeTab == Phase2HudTab.Engineer ? "[F4] NPC Engineer*" : "[F4] NPC Engineer", GUILayout.Height(24f)))
+            if (GUILayout.Button(_activeTab == Phase2HudTab.Engineer ? "[F4] Engineer*" : "[F4] Engineer", GUILayout.Height(24f)))
                 OpenTab(Phase2HudTab.Engineer);
-            if (GUILayout.Button(_activeTab == Phase2HudTab.Domain ? "[F5] Police/Ins/Garage*" : "[F5] Police/Ins/Garage", GUILayout.Height(24f)))
+            if (GUILayout.Button(_activeTab == Phase2HudTab.Domain ? "[F5] Domain Ops*" : "[F5] Domain Ops", GUILayout.Height(24f)))
                 OpenTab(Phase2HudTab.Domain);
             if (GUILayout.Button(_activeTab == Phase2HudTab.Gadgets ? "[F6] Gadgets*" : "[F6] Gadgets", GUILayout.Height(24f)))
                 OpenTab(Phase2HudTab.Gadgets);
-            if (GUILayout.Button("Close", GUILayout.Width(60f), GUILayout.Height(24f)))
+            if (GUILayout.Button("Close", GUILayout.Width(54f), GUILayout.Height(24f)))
                 _activeTab = Phase2HudTab.None;
             GUILayout.EndHorizontal();
 
@@ -462,13 +546,15 @@ namespace Blacktop.Unity.Runtime
                 return;
 
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button(_domainSubTab == Phase2DomainSubTab.Police ? "Police*" : "Police", GUILayout.Height(22f)))
+            if (GUILayout.Button(_domainSubTab == Phase2DomainSubTab.Police ? "Police*" : "Police", _subTabStyle, GUILayout.Height(22f)))
                 SetDomainSubTab(Phase2DomainSubTab.Police);
-            if (GUILayout.Button(_domainSubTab == Phase2DomainSubTab.Insurance ? "Insurance*" : "Insurance", GUILayout.Height(22f)))
+            if (GUILayout.Button(_domainSubTab == Phase2DomainSubTab.HeistRace ? "Heist/Race*" : "Heist/Race", _subTabStyle, GUILayout.Height(22f)))
+                SetDomainSubTab(Phase2DomainSubTab.HeistRace);
+            if (GUILayout.Button(_domainSubTab == Phase2DomainSubTab.Insurance ? "Insurance*" : "Insurance", _subTabStyle, GUILayout.Height(22f)))
                 SetDomainSubTab(Phase2DomainSubTab.Insurance);
-            if (GUILayout.Button(_domainSubTab == Phase2DomainSubTab.Garage ? "Garage*" : "Garage", GUILayout.Height(22f)))
+            if (GUILayout.Button(_domainSubTab == Phase2DomainSubTab.Garage ? "Garage/Save*" : "Garage/Save", _subTabStyle, GUILayout.Height(22f)))
                 SetDomainSubTab(Phase2DomainSubTab.Garage);
-            if (GUILayout.Button(_domainSubTab == Phase2DomainSubTab.FactLog ? "Fact Log*" : "Fact Log", GUILayout.Height(22f)))
+            if (GUILayout.Button(_domainSubTab == Phase2DomainSubTab.FactLog ? "Fact Log*" : "Fact Log", _subTabStyle, GUILayout.Height(22f)))
                 SetDomainSubTab(Phase2DomainSubTab.FactLog);
             GUILayout.EndHorizontal();
             GUILayout.Space(6f);
@@ -477,6 +563,9 @@ namespace Blacktop.Unity.Runtime
             {
                 case Phase2DomainSubTab.Police:
                     DrawPoliceSubTab(inv);
+                    break;
+                case Phase2DomainSubTab.HeistRace:
+                    DrawHeistRaceSubTab(inv);
                     break;
                 case Phase2DomainSubTab.Insurance:
                     DrawInsuranceSubTab(inv);
@@ -530,6 +619,34 @@ namespace Blacktop.Unity.Runtime
 
             GUILayout.Space(6f);
             GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Start Live AI Pursuit", GUILayout.Height(24f)))
+                domainController.StartLiveAiPursuit();
+            if (GUILayout.Button("Stop Live Pursuit", GUILayout.Height(24f)))
+                domainController.StopLiveAiPursuit();
+            GUILayout.EndHorizontal();
+
+            Phase2WorldEntitiesController worldEntities = ResolveWorldEntities();
+            if (worldEntities != null)
+            {
+                double nearest = (double)worldEntities.NearestPoliceDistanceMeters;
+                double escapeNorm = System.Math.Max(0.0, System.Math.Min(1.0, (double)worldEntities.EscapeProgressNormalized));
+                string distText = double.IsInfinity(nearest) || double.IsNaN(nearest)
+                    ? "--"
+                    : string.Format(inv, "{0:F1} m", nearest);
+
+                GUILayout.Label(
+                    string.Format(
+                        inv,
+                        "Live AI Units: {0}  |  Nearest: {1}  |  Escape Progress: {2:F0}%",
+                        worldEntities.ActivePoliceCount,
+                        distText,
+                        escapeNorm * 100.0),
+                    _badgeStyle);
+                DrawInlineProgressBar((float)escapeNorm, new Color(0.32f, 0.78f, 1.0f));
+            }
+
+            GUILayout.Space(4f);
+            GUILayout.BeginHorizontal();
             if (GUILayout.Button(domainController.PursuitActive ? "Stand Down Pursuit" : "Start Pursuit", GUILayout.Height(24f)))
                 domainController.TogglePursuitActive();
             if (GUILayout.Button("Escape (+25 Notoriety)", GUILayout.Height(24f)))
@@ -542,6 +659,124 @@ namespace Blacktop.Unity.Runtime
             if (GUILayout.Button("Wreck (No Police -> Tow/Hospital)", GUILayout.Height(24f)))
                 domainController.TriggerVehicleWreck(withinPoliceCaptureRange: false);
             GUILayout.EndHorizontal();
+        }
+
+        private void DrawHeistRaceSubTab(CultureInfo inv)
+        {
+            GUILayout.Label("Armored Convoy Heist (HEIST-01)", _headerStyle);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Start Armored Convoy Heist", GUILayout.Height(24f)))
+                domainController.StartLiveHeistMission();
+            if (GUILayout.Button("Abort Heist", GUILayout.Height(24f)))
+                domainController.AbortLiveHeistMission();
+            GUILayout.EndHorizontal();
+
+            Phase2WorldEntitiesController worldEntities = ResolveWorldEntities();
+            if (worldEntities != null && worldEntities.HeistRuntime != null)
+            {
+                HeistMissionRuntime heist = worldEntities.HeistRuntime;
+                double holdSeconds = heist.ImmobilizeHoldProgressSeconds;
+                double requiredSeconds = heist.RequiredHoldSeconds > 0.0
+                    ? heist.RequiredHoldSeconds
+                    : HeistMissionRuntime.DefaultRequiredHoldSeconds;
+                float progress01 = Mathf.Clamp01((float)(holdSeconds / requiredSeconds));
+
+                GUILayout.Label(
+                    string.Format(
+                        inv,
+                        "Status: {0}  |  Convoy Active: {1}  |  Reward: {2} Cr",
+                        heist.Status,
+                        worldEntities.HasActiveHeistConvoy ? "YES" : "NO",
+                        heist.RewardCredits),
+                    _badgeStyle);
+                GUILayout.Label(
+                    string.Format(
+                        inv,
+                        "Target Speed: {0:F1} km/h (<= {1:F0} km/h)  |  Dmg: {2:F0}%  |  Hold: {3:F2} / {4:F1} s",
+                        heist.LastTargetSpeedKph,
+                        heist.TargetImmobilizeSpeedKph,
+                        heist.LastTargetDamageNormalized * 100.0,
+                        holdSeconds,
+                        requiredSeconds),
+                    _smallStyle);
+                DrawInlineProgressBar(
+                    progress01,
+                    heist.Status == HeistMissionStatus.Completed
+                        ? new Color(0.32f, 0.96f, 0.52f)
+                        : new Color(1.0f, 0.74f, 0.22f));
+            }
+            else
+            {
+                GUILayout.Label("Status: Inactive (Reward: 3500 Cr when convoy immobilized for 2.5 s).", _smallStyle);
+            }
+
+            GUILayout.Space(8f);
+            GUILayout.Label("Official Scrutineering & Race Entry (RACE-01 / RACE-02)", _headerStyle);
+            RaceCompetitionState raceState = domainController.RaceState;
+            string raceActiveLabel = domainController.IsOfficialRaceActive
+                ? "OFFICIAL ACTIVE"
+                : (domainController.IsIllegalRaceActive ? "ILLEGAL ACTIVE" : "IDLE");
+            GUILayout.Label(
+                string.Format(
+                    inv,
+                    "Race Mode: {0}  |  Official: {1} ({2} Pod)  |  Illegal: {3} ({4} Win)  |  Safety: {5:F2}",
+                    raceActiveLabel,
+                    raceState.OfficialRacesCompleted,
+                    raceState.OfficialPodiums,
+                    raceState.IllegalRacesCompleted,
+                    raceState.IllegalWins,
+                    raceState.PrototypeSafetyRating),
+                _smallStyle);
+
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Check Official Scrutineering", GUILayout.Height(24f)))
+                domainController.RunOfficialScrutineeringCheck();
+            if (GUILayout.Button("Start Official Race", GUILayout.Height(24f)))
+                domainController.StartOfficialRace();
+            GUILayout.EndHorizontal();
+
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Start Illegal Race", GUILayout.Height(24f)))
+                domainController.StartIllegalRace();
+            if (GUILayout.Button("Finish Active Race", GUILayout.Height(24f)))
+                domainController.FinishActiveRace(1);
+            GUILayout.EndHorizontal();
+
+            if (domainController.LastScrutineeringResult != null)
+            {
+                ScrutineeringResult sr = domainController.LastScrutineeringResult;
+                Color prev = GUI.color;
+                GUI.color = sr.Passed ? new Color(0.35f, 0.96f, 0.55f) : new Color(1.0f, 0.35f, 0.25f);
+                GUILayout.Label(
+                    string.Format(
+                        inv,
+                        "Scrutineering: {0}  (Power {1:F1} kW, Mass {2:F0} kg, Wear {3:F1}%, Dmg {4:F1}%)",
+                        sr.Passed ? "PASSED" : "FAILED",
+                        sr.ObservedConditionUnmodified.PeakPowerKw,
+                        sr.ObservedConditionUnmodified.CurbMassKg,
+                        sr.ObservedConditionUnmodified.MaxTireWearNormalized * 100.0,
+                        sr.ObservedConditionUnmodified.StructuralDamageNormalized * 100.0),
+                    _badgeStyle);
+                GUI.color = prev;
+
+                for (int i = 0; i < sr.FailureReasons.Count; i++)
+                    GUILayout.Label($"  • {sr.FailureReasons[i]}", _smallStyle);
+            }
+
+            if (domainController.LastRaceFinish != null)
+            {
+                RaceFinishRecord rf = domainController.LastRaceFinish;
+                GUILayout.Label(
+                    string.Format(
+                        inv,
+                        "Last Finish: {0} P{1} ({2}) | PlacementLocked={3} | PursuitContinuesPostFinish={4}",
+                        rf.IsOfficial ? "OFFICIAL" : "ILLEGAL",
+                        rf.Position,
+                        rf.RaceId,
+                        rf.PlacementLocked,
+                        rf.PursuitContinuesPostFinish),
+                    _badgeStyle);
+            }
         }
 
         private void DrawInsuranceSubTab(CultureInfo inv)
@@ -620,7 +855,7 @@ namespace Blacktop.Unity.Runtime
         private void DrawGarageSubTab(CultureInfo inv)
         {
             PlayerGarageState garage = domainController.PlayerGarage;
-            GUILayout.Label("Garage Recovery, Salvage & ReliefGrant (VEHICLE-01)", _headerStyle);
+            GUILayout.Label("Garage Recovery, Salvage, Save & ReliefGrant (VEHICLE-01)", _headerStyle);
             GUILayout.Label(
                 string.Format(
                     inv,
@@ -632,10 +867,29 @@ namespace Blacktop.Unity.Runtime
                     garage.LowestTierPveClearCount),
                 _smallStyle);
 
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Save Garage JSON", GUILayout.Height(24f)))
+                domainController.SaveGarageSnapshot();
+            if (GUILayout.Button("Load Garage JSON", GUILayout.Height(24f)))
+                domainController.LoadGarageSnapshot();
+            GUILayout.EndHorizontal();
+
+            if (!string.IsNullOrEmpty(domainController.LastPersistenceStatus))
+                GUILayout.Label($"Persistence: {domainController.LastPersistenceStatus}", _smallStyle);
+
             if (garage.OperableOwnedVehicleCount == 0)
             {
-                if (GUILayout.Button("Clear Lowest-Tier PvE (Free Loaner -> Award ReliefGrant)", GUILayout.Height(26f)))
-                    domainController.ClearLowestTierPveWithFreeLoaner();
+                GUILayout.Label(
+                    domainController.IsFreeLoanerPveActive
+                        ? "Free Stock Loaner PvE: ACTIVE (Complete run to claim ReliefGrant)"
+                        : "Zero operable owned vehicles! Free Stock Loaner PvE eligible.",
+                    _badgeStyle);
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Enter Free Loaner PvE", GUILayout.Height(26f)))
+                    domainController.EnterFreeLoanerPveRun();
+                if (GUILayout.Button("Complete Loaner PvE (-> ReliefGrant)", GUILayout.Height(26f)))
+                    domainController.CompleteFreeLoanerPveRun();
+                GUILayout.EndHorizontal();
             }
 
             GUILayout.Space(4f);
@@ -714,6 +968,13 @@ namespace Blacktop.Unity.Runtime
                 gadgetController.ToggleEquipRammingBumper();
             GUILayout.EndHorizontal();
 
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button(gadgetController.equipEmpEmitter ? "EMP Emitter (+28 kg) [ON]" : "EMP Emitter (+28 kg) [OFF]", GUILayout.Height(24f)))
+                gadgetController.ToggleEquipEmpEmitter();
+            if (GUILayout.Button(gadgetController.equipSmokeDispenser ? "Smoke Disp (+18 kg) [ON]" : "Smoke Disp (+18 kg) [OFF]", GUILayout.Height(24f)))
+                gadgetController.ToggleEquipSmokeDispenser();
+            GUILayout.EndHorizontal();
+
             GUILayout.Space(4f);
             GUILayout.Label(
                 string.Format(
@@ -734,11 +995,23 @@ namespace Blacktop.Unity.Runtime
             GUILayout.Label(
                 string.Format(
                     inv,
-                    "Harpoon: {0} | Tension: {1:F0} N / Break {2:F0} N",
+                    "Harpoon: {0} | Tension: {1:F0} N / Break {2:F0} N ({3:F0}%)",
                     gadgetController.IsHarpoonBroken ? "BROKEN" : (gadgetController.IsHarpoonActive ? "ACTIVE" : "IDLE"),
                     gadgetController.LastHarpoonTensionNewton,
-                    gadgetController.HarpoonBreakForceNewton),
+                    gadgetController.HarpoonBreakForceNewton,
+                    (double)gadgetController.HarpoonTensionNormalized * 100.0),
                 _smallStyle);
+
+            string v2vTarget = string.IsNullOrEmpty(gadgetController.ActiveV2VTargetLabel)
+                ? "None"
+                : gadgetController.ActiveV2VTargetLabel;
+            GUILayout.Label(
+                string.Format(
+                    inv,
+                    "V2V Tether: {0}  |  Target: {1}",
+                    gadgetController.IsV2VTetherAttached ? "ATTACHED" : "DETACHED",
+                    v2vTarget),
+                _badgeStyle);
 
             GUILayout.Label(
                 string.Format(
@@ -762,7 +1035,51 @@ namespace Blacktop.Unity.Runtime
                 gadgetController.RepairHarpoon();
             GUILayout.EndHorizontal();
 
+            double empCd = (double)gadgetController.EmpCooldownRemainingSeconds;
+            double smokeCd = (double)gadgetController.SmokeCooldownRemainingSeconds;
+            string empBtn = empCd > 0.05
+                ? string.Format(inv, "[V] EMP Pulse ({0:F1} s)", empCd)
+                : "[V] EMP Pulse (RDY)";
+            string smokeBtn = gadgetController.IsSmokeActive
+                ? "[B] Smoke Screen (ACTIVE)"
+                : (smokeCd > 0.05
+                    ? string.Format(inv, "[B] Smoke Screen ({0:F1} s)", smokeCd)
+                    : "[B] Smoke Screen (RDY)");
+
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button(empBtn, GUILayout.Height(24f)))
+                gadgetController.TriggerEmpPulse();
+            if (GUILayout.Button(smokeBtn, GUILayout.Height(24f)))
+                gadgetController.TriggerSmokeScreen();
+            GUILayout.EndHorizontal();
+
+            GUILayout.Label(
+                string.Format(
+                    inv,
+                    "EMP Cooldown: {0:F1} s  |  Smoke: {1} (Cooldown {2:F1} s)",
+                    empCd,
+                    gadgetController.IsSmokeActive ? "ACTIVE" : "IDLE",
+                    smokeCd),
+                _smallStyle);
+
             GUILayout.Label($"Status: {gadgetController.LastStatusMessage}", _smallStyle);
+        }
+
+        private void DrawInlineProgressBar(float normalized01, Color fillColor)
+        {
+            Rect rect = GUILayoutUtility.GetRect(10f, 12f, GUILayout.ExpandWidth(true));
+            Color prev = GUI.color;
+            GUI.color = new Color(0.14f, 0.17f, 0.22f, 0.95f);
+            GUI.DrawTexture(rect, _whiteTex);
+
+            float clamped = Mathf.Clamp01(normalized01);
+            if (clamped > 0.001f)
+            {
+                GUI.color = fillColor;
+                GUI.DrawTexture(new Rect(rect.x, rect.y, rect.width * clamped, rect.height), _whiteTex);
+            }
+
+            GUI.color = prev;
         }
 
         private void ExportComparisonMarkdown()

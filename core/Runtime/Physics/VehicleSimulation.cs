@@ -227,6 +227,8 @@ namespace Blacktop.Core.Physics
         public VehicleInputFrame LastInput { get; private set; }
         public VehiclePhysicalState CurrentState { get; private set; }
         public VehicleVisualSnapshot CurrentVisualSnapshot { get; private set; }
+        public double TotalMassKg => _rigidBody.TotalMassKg;
+        public Vec3 WorldCenterOfMass => _rigidBody.WorldCenterOfMass;
 
         public VehicleSimulation(
             VehicleSpec spec,
@@ -314,6 +316,46 @@ namespace Blacktop.Core.Physics
             RefreshStateAndVisualSnapshot();
         }
 
+        public void ApplyExternalCollisionImpulse(
+            in Vec3 worldPoint,
+            in Vec3 worldImpulseNewtonSec,
+            in Vec3 penetrationPushWorld,
+            double damageMultiplier = 1.0)
+        {
+            _rigidBody.ApplyExternalImpulse(in worldPoint, in worldImpulseNewtonSec, in penetrationPushWorld);
+
+            double impulseMag = worldImpulseNewtonSec.Length;
+            if (impulseMag > 2500.0)
+            {
+                double rawDamage = (impulseMag - 2500.0) / 45000.0;
+                double scale = _activeProfile.CollisionDamageScale * MathUtil.Clamp01(damageMultiplier);
+                _cumulativeDamageNormalized = MathUtil.Clamp01(_cumulativeDamageNormalized + rawDamage * scale);
+            }
+
+            RefreshStateAndVisualSnapshot();
+        }
+
+        public void RestorePersistedCondition(
+            double cumulativeDamageNormalized,
+            double flWear,
+            double frWear,
+            double rlWear,
+            double rrWear)
+        {
+            _cumulativeDamageNormalized = MathUtil.Clamp01(cumulativeDamageNormalized);
+            _wheels[0].WearNormalized = MathUtil.Clamp01(flWear);
+            _wheels[1].WearNormalized = MathUtil.Clamp01(frWear);
+            _wheels[2].WearNormalized = MathUtil.Clamp01(rlWear);
+            _wheels[3].WearNormalized = MathUtil.Clamp01(rrWear);
+            RefreshStateAndVisualSnapshot();
+        }
+
+        public void InjectStructuralDamage(double deltaNormalized)
+        {
+            _cumulativeDamageNormalized = MathUtil.Clamp01(_cumulativeDamageNormalized + deltaNormalized);
+            RefreshStateAndVisualSnapshot();
+        }
+
         public VehiclePhysicalState Step(in VehicleInputFrame input, double fixedDt = DefaultFixedDeltaTime)
         {
             if (fixedDt <= 0.0)
@@ -321,8 +363,9 @@ namespace Blacktop.Core.Physics
 
             LastInput = input;
 
-            // 1. Gravity & aerodynamic drag/downforce
-            _rigidBody.ApplyGravityAndAerodynamics(_spec);
+            // 1. Gravity & aerodynamic drag/downforce (disable chassis -Up downforce when fully airborne)
+            bool allAirborneBeforeStep = !_wheels[0].IsGrounded && !_wheels[1].IsGrounded && !_wheels[2].IsGrounded && !_wheels[3].IsGrounded;
+            _rigidBody.ApplyGravityAndAerodynamics(_spec, applyAeroDownforce: !allAirborneBeforeStep);
 
             // 2. 4-corner suspension raycasts, spring/damper & anti-roll bar normal loads Fz
             SuspensionAndTireSolver.StepSuspension(_spec, _setup, _rigidBody, _world, _wheels, input.Steer, fixedDt);

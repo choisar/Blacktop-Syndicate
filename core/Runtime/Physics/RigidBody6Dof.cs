@@ -94,7 +94,7 @@ namespace Blacktop.Core.Physics
             _torqueAccumulator += Vec3.Cross(r, worldForce);
         }
 
-        public void ApplyGravityAndAerodynamics(in VehicleSpec spec)
+        public void ApplyGravityAndAerodynamics(in VehicleSpec spec, bool applyAeroDownforce = true)
         {
             // Gravity at center of mass
             AddForce(new Vec3(0.0, -TotalMassKg * GravityMps2, 0.0));
@@ -111,6 +111,9 @@ namespace Blacktop.Core.Physics
             Vec3 dragForce = -velDir * (dynamicPressure * spec.FrontalAreaTimesCd);
             AddForce(dragForce);
 
+            if (!applyAeroDownforce)
+                return;
+
             // Speed-dependent front & rear aerodynamic downforce acting along chassis -Up
             double forwardSpeed = System.Math.Max(0.0, Vec3.Dot(LinearVelocity, Orientation.Forward));
             double aeroPressureFwd = 0.5 * AirDensityKgPerM3 * forwardSpeed * forwardSpeed;
@@ -122,6 +125,24 @@ namespace Blacktop.Core.Physics
 
             AddForceAtWorldPoint(downDir * (aeroPressureFwd * spec.FrontDownforceAreaTimesCl), frontAeroPoint);
             AddForceAtWorldPoint(downDir * (aeroPressureFwd * spec.RearDownforceAreaTimesCl), rearAeroPoint);
+        }
+
+        public void ApplyExternalImpulse(in Vec3 worldPoint, in Vec3 worldImpulseNewtonSec, in Vec3 penetrationPushWorld)
+        {
+            Position += penetrationPushWorld;
+
+            Vec3 r = worldPoint - WorldCenterOfMass;
+            LinearVelocity += worldImpulseNewtonSec / TotalMassKg;
+
+            Vec3 localDeltaL = Orientation.InverseRotate(Vec3.Cross(r, worldImpulseNewtonSec));
+            AngularVelocity += Orientation.Rotate(new Vec3(
+                localDeltaL.X / LocalPrincipalInertia.X,
+                localDeltaL.Y / LocalPrincipalInertia.Y,
+                localDeltaL.Z / LocalPrincipalInertia.Z));
+
+            LastCollisionImpulseNewtonSec = System.Math.Max(
+                LastCollisionImpulseNewtonSec,
+                worldImpulseNewtonSec.Length);
         }
 
         public void Integrate(in VehicleSpec spec, IWorldCollisionQuery world, double fixedDt)
