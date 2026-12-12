@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Blacktop.Core.Physics;
 using Blacktop.Unity.Adapters;
 using UnityEngine;
@@ -132,6 +133,9 @@ namespace Blacktop.Unity.Runtime
 #endif
 
         private bool _built;
+        private readonly List<Transform> _tetherAnchors = new List<Transform>();
+
+        public IReadOnlyList<Transform> TetherAnchors => _tetherAnchors;
 
         private void Awake()
         {
@@ -255,6 +259,41 @@ namespace Blacktop.Unity.Runtime
             Vector3 rampSide = Vector3.Cross(Vector3.up, rampTangent).normalized;
             CreateBox("JumpBeacon_L", trackRoot.transform, lipCenter - rampSide * 10.8f, new Vector3(0.6f, 4.4f, 0.6f), Quaternion.Euler(0f, rampYawDeg, 0f), markerMat, false);
             CreateBox("JumpBeacon_R", trackRoot.transform, lipCenter + rampSide * 10.8f, new Vector3(0.6f, 4.4f, 0.6f), Quaternion.Euler(0f, rampYawDeg, 0f), markerMat, false);
+
+            BuildTetherAnchorPylons(trackRoot.transform);
+        }
+
+        private void BuildTetherAnchorPylons(Transform trackRoot)
+        {
+            _tetherAnchors.Clear();
+            Material pylonBaseMat = CreateColoredMaterial("AnchorPylonBaseMat", new Color(0.18f, 0.22f, 0.28f));
+            Material pylonTipMat = CreateColoredMaterial("AnchorPylonTipMat", new Color(0.12f, 0.88f, 1.0f));
+
+            const int ringAnchorCount = 16;
+            for (int i = 0; i < ringAnchorCount; i++)
+            {
+                float thetaDeg = i * (360f / ringAnchorCount);
+                float rad = thetaDeg * Mathf.Deg2Rad;
+                Vector3 dirOut = new Vector3(-Mathf.Cos(rad), 0f, Mathf.Sin(rad));
+                Vector3 pos = dirOut * 194.2f;
+                SpawnAnchorPylon($"AnchorPylon_Ring_{i:D2}", trackRoot, pos, pylonBaseMat, pylonTipMat);
+            }
+
+            // Two quick-access pylons ahead of Start/Finish for immediate Harpoon/Winch testing
+            SpawnAnchorPylon("AnchorPylon_Start_In", trackRoot, new Vector3(-200.5f, 0f, 24f), pylonBaseMat, pylonTipMat);
+            SpawnAnchorPylon("AnchorPylon_Start_Out", trackRoot, new Vector3(-220.5f, 0f, 44f), pylonBaseMat, pylonTipMat);
+        }
+
+        private void SpawnAnchorPylon(string name, Transform parent, Vector3 worldPos, Material baseMat, Material tipMat)
+        {
+            GameObject root = new GameObject(name);
+            root.layer = IgnoreRaycastLayer;
+            root.transform.SetParent(parent, false);
+            root.transform.position = worldPos;
+
+            CreateBox("BasePillar", root.transform, new Vector3(0f, 0.9f, 0f), new Vector3(0.42f, 1.8f, 0.42f), Quaternion.identity, baseMat, false);
+            CreateBox("CyanBeaconTip", root.transform, new Vector3(0f, 2.05f, 0f), new Vector3(0.55f, 0.48f, 0.55f), Quaternion.identity, tipMat, false);
+            _tetherAnchors.Add(root.transform);
         }
 
         private static void CreateAsphaltSegment(
@@ -323,7 +362,33 @@ namespace Blacktop.Unity.Runtime
             bridge.wheelRearLeft = BuildWheelVisual("Wheel_RL", vehicleControllerObj.transform, tireMat, rimMat);
             bridge.wheelRearRight = BuildWheelVisual("Wheel_RR", vehicleControllerObj.transform, tireMat, rimMat);
 
+            // Mounted Phase 2 Tactical Gadget hardware visuals (toggled by SessionCapabilities & loadout)
+            Material gadgetSteelMat = CreateColoredMaterial("GadgetSteelMat", new Color(0.24f, 0.27f, 0.32f));
+            Material gadgetCyanMat = CreateColoredMaterial("GadgetCyanMat", new Color(0.14f, 0.88f, 1.0f));
+            GameObject mountedHarpoon = CreateBox("MountedHarpoonVisual", chassisRoot.transform, new Vector3(0f, 0.84f, 0.10f), new Vector3(0.42f, 0.16f, 0.72f), Quaternion.identity, gadgetCyanMat, false);
+            GameObject mountedWinch = CreateBox("MountedWinchVisual", chassisRoot.transform, new Vector3(0f, -0.06f, 2.24f), new Vector3(0.56f, 0.22f, 0.26f), Quaternion.identity, gadgetSteelMat, false);
+            GameObject mountedBumper = CreateBox("MountedBumperVisual", chassisRoot.transform, new Vector3(0f, -0.10f, 2.34f), new Vector3(1.88f, 0.28f, 0.20f), Quaternion.identity, gadgetSteelMat, false);
+            mountedBumper.SetActive(false);
+
+            VehicleGadgetController gadgetCtrl = vehicleControllerObj.AddComponent<VehicleGadgetController>();
+            gadgetCtrl.bridge = bridge;
+            gadgetCtrl.chassisVisualRoot = chassisRoot.transform;
+            gadgetCtrl.harpoonMountVisual = mountedHarpoon;
+            gadgetCtrl.winchMountVisual = mountedWinch;
+            gadgetCtrl.bumperMountVisual = mountedBumper;
+            gadgetCtrl.tetherAnchors = new List<Transform>(_tetherAnchors);
+
+            Phase2DomainSessionController domainCtrl = vehicleControllerObj.AddComponent<Phase2DomainSessionController>();
+            domainCtrl.bridge = bridge;
+
+            Phase2HudOverlay phase2Hud = vehicleControllerObj.AddComponent<Phase2HudOverlay>();
+            phase2Hud.bridge = bridge;
+            phase2Hud.gadgetController = gadgetCtrl;
+            phase2Hud.domainController = domainCtrl;
+
             bridge.Initialize(worldAdapter);
+            gadgetCtrl.InitializeLoadout();
+            domainCtrl.Initialize();
             return bridge;
         }
 

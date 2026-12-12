@@ -273,7 +273,7 @@ namespace Blacktop.Unity.Runtime
             float panelH = Mathf.Min(360f, Screen.height - 24f);
             GUILayout.BeginArea(new Rect(14f, 14f, panelW, panelH), _cardStyle);
 
-            GUILayout.Label("BLACKTOP SYNDICATE — MVP Phase 1 Telemetry", _headerStyle);
+            GUILayout.Label("BLACKTOP SYNDICATE — Phase 2 Integrated Telemetry", _headerStyle);
             GUILayout.Label($"Vehicle: {sim.Spec.DisplayName}  |  Tick: {s.Tick} ({s.ElapsedSeconds.ToString("F1", inv)} s)", _smallLabelStyle);
 
             Color prevColor = GUI.color;
@@ -320,7 +320,7 @@ namespace Blacktop.Unity.Runtime
                 _showSetupDrawer = !_showSetupDrawer;
             GUILayout.EndHorizontal();
 
-            GUILayout.Label("Keys: WASD Drive | Space Handbrake | Shift NOS | Q/E Shift | M Auto/Man | U Mute", _smallLabelStyle);
+            GUILayout.Label("Keys: WASD Drive | Space Handbrake | G/H Gadgets | F4-F6 Phase 2 | U Mute", _smallLabelStyle);
             GUILayout.Label(_lastExportStatus, _smallLabelStyle);
 
             GUILayout.EndArea();
