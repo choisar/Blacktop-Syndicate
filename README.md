@@ -38,3 +38,35 @@ dotnet test BlacktopSyndicate.sln --configuration Release --verbosity normal
    - `Tab`: 실시간 `PhysicsProfile` 전환 (`COMPETITIVE` ↔ `STREET_ACTION`)
    - `F9`: 현재까지의 관측 주행 텔레메트리(`PlayerObservableTelemetryBundle`)를 `.json` 및 `.md`로 내보내기
    - `R`: 차량 시작 위치 리셋
+
+## 로컬 PC Unity CLI & Antigravity 연동 가이드
+
+`unity/Packages/manifest.json`에 `com.unity.pipeline` 패키지가 이미 포함되어 있어, 로컬 PC에서 [Unity CLI](https://docs.unity.com/en-us/unity-cli/use-unity-cli)를 통해 Unity Editor를 직접 제어할 수 있습니다.
+
+1. **Unity CLI 설치**
+   - **Windows (PowerShell)**:
+     ```powershell
+     winget install Unity.CLI
+     ```
+   - **macOS / Linux**:
+     ```bash
+     curl -fsSL https://unity.com/install.sh | bash
+     ```
+2. **Antigravity용 Unity 공식 스킬 설치**
+   ```bash
+   unity skill install antigravity
+   ```
+3. **Unity 계정 로그인 및 라이선스 활성화**
+   ```bash
+   unity auth login
+   unity license activate --personal --accept-eula
+   ```
+4. **에디터 설치(미설치 시) 및 프로젝트 실행**
+   ```bash
+   unity install 6000.7.0f1
+   unity open ./unity
+   ```
+5. **연결 상태 점검**
+   ```bash
+   unity doctor
+   ```
