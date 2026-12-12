@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.IO;
+using Blacktop.Core.Math;
 using Blacktop.Core.Physics;
 using Blacktop.Core.Profiles;
 using Blacktop.Core.Telemetry;

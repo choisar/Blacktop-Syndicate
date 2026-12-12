@@ -228,7 +228,7 @@ namespace Blacktop.Unity.Runtime
             GameObject cylinder = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
             cylinder.name = "TireCylinder";
             cylinder.layer = IgnoreRaycastLayer;
-            Destroy(cylinder.GetComponent<Collider>());
+            SafeDestroy(cylinder.GetComponent<Collider>());
             cylinder.transform.SetParent(wheelRoot.transform, false);
             cylinder.transform.localRotation = Quaternion.Euler(0f, 0f, 90f);
             cylinder.transform.localScale = new Vector3(0.67f, 0.13f, 0.67f);
@@ -279,10 +279,20 @@ namespace Blacktop.Unity.Runtime
             if (!withCollider)
             {
                 box.layer = IgnoreRaycastLayer;
-                Destroy(box.GetComponent<Collider>());
+                SafeDestroy(box.GetComponent<Collider>());
             }
 
             return box;
+        }
+
+        private static void SafeDestroy(Object obj)
+        {
+            if (obj == null)
+                return;
+            if (Application.isPlaying)
+                Destroy(obj);
+            else
+                DestroyImmediate(obj);
         }
 
         private static Material CreateColoredMaterial(string name, Color color)
