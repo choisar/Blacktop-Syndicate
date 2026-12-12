@@ -1,0 +1,10 @@
+{
+  "name": "com.blacktop.core",
+  "version": "0.1.0-mvp1",
+  "displayName": "Blacktop Syndicate Pure C# Simulation Core",
+  "description": "Engine-agnostic fixed-timestep 6-DOF vehicle dynamics, PhysicsProfile injection, and observable telemetry exporters (ARCH-01 / PHYS-01 / AI-01).",
+  "unity": "6000.0",
+  "author": {
+    "name": "Blacktop Syndicate"
+  }
+}

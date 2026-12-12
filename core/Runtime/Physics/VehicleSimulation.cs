@@ -1,0 +1,432 @@
+using System;
+using System.Collections.Generic;
+using Blacktop.Core.Collision;
+using Blacktop.Core.Math;
+using Blacktop.Core.Profiles;
+
+namespace Blacktop.Core.Physics
+{
+    public readonly struct VehicleInputFrame
+    {
+        public readonly double Throttle;
+        public readonly double Brake;
+        public readonly double Steer; // -1 Left .. +1 Right
+        public readonly double Handbrake;
+        public readonly double ClutchDisengage; // 0 Engaged .. 1 Pressed
+        public readonly int ManualShiftDelta; // -1 Down, 0 None, +1 Up
+        public readonly bool AutoShiftAssist;
+        public readonly bool NitrousPressed;
+        public readonly bool RequestElectronicAssists;
+
+        public VehicleInputFrame(
+            double throttle = 0.0,
+            double brake = 0.0,
+            double steer = 0.0,
+            double handbrake = 0.0,
+            double clutchDisengage = 0.0,
+            int manualShiftDelta = 0,
+            bool autoShiftAssist = true,
+            bool nitrousPressed = false,
+            bool requestElectronicAssists = true)
+        {
+            Throttle = MathUtil.Clamp01(throttle);
+            Brake = MathUtil.Clamp01(brake);
+            Steer = MathUtil.Clamp(steer, -1.0, 1.0);
+            Handbrake = MathUtil.Clamp01(handbrake);
+            ClutchDisengage = MathUtil.Clamp01(clutchDisengage);
+            ManualShiftDelta = System.Math.Sign(manualShiftDelta);
+            AutoShiftAssist = autoShiftAssist;
+            NitrousPressed = nitrousPressed;
+            RequestElectronicAssists = requestElectronicAssists;
+        }
+    }
+
+    public readonly struct VehiclePhysicalState
+    {
+        public readonly long Tick;
+        public readonly double ElapsedSeconds;
+        public readonly double CumulativeDistanceMeters;
+        public readonly Vec3 Position;
+        public readonly Quat Orientation;
+        public readonly Vec3 LinearVelocity;
+        public readonly Vec3 AngularVelocity;
+        public readonly double SpeedMetersPerSecond;
+        public readonly double SpeedKph;
+        public readonly double ForwardSpeedMps;
+        public readonly double LateralSpeedMps;
+        public readonly double LongitudinalG;
+        public readonly double LateralG;
+        public readonly double YawRateDegPerSec;
+        public readonly PowertrainState Powertrain;
+        public readonly WheelDynamicState FrontLeft;
+        public readonly WheelDynamicState FrontRight;
+        public readonly WheelDynamicState RearLeft;
+        public readonly WheelDynamicState RearRight;
+        public readonly double CumulativeStructuralDamageNormalized;
+
+        public VehiclePhysicalState(
+            long tick,
+            double elapsedSeconds,
+            double cumulativeDistanceMeters,
+            in Vec3 position,
+            in Quat orientation,
+            in Vec3 linearVelocity,
+            in Vec3 angularVelocity,
+            double speedMps,
+            double forwardSpeedMps,
+            double lateralSpeedMps,
+            double longitudinalG,
+            double lateralG,
+            double yawRateDegPerSec,
+            in PowertrainState powertrain,
+            in WheelDynamicState fl,
+            in WheelDynamicState fr,
+            in WheelDynamicState rl,
+            in WheelDynamicState rr,
+            double cumulativeStructuralDamageNormalized)
+        {
+            Tick = tick;
+            ElapsedSeconds = elapsedSeconds;
+            CumulativeDistanceMeters = cumulativeDistanceMeters;
+            Position = position;
+            Orientation = orientation;
+            LinearVelocity = linearVelocity;
+            AngularVelocity = angularVelocity;
+            SpeedMetersPerSecond = speedMps;
+            SpeedKph = speedMps * 3.6;
+            ForwardSpeedMps = forwardSpeedMps;
+            LateralSpeedMps = lateralSpeedMps;
+            LongitudinalG = longitudinalG;
+            LateralG = lateralG;
+            YawRateDegPerSec = yawRateDegPerSec;
+            Powertrain = powertrain;
+            FrontLeft = fl;
+            FrontRight = fr;
+            RearLeft = rl;
+            RearRight = rr;
+            CumulativeStructuralDamageNormalized = cumulativeStructuralDamageNormalized;
+        }
+
+        public WheelDynamicState GetWheel(WheelIndex index)
+        {
+            switch (index)
+            {
+                case WheelIndex.FrontLeft: return FrontLeft;
+                case WheelIndex.FrontRight: return FrontRight;
+                case WheelIndex.RearLeft: return RearLeft;
+                case WheelIndex.RearRight: return RearRight;
+                default: return FrontLeft;
+            }
+        }
+    }
+
+    public readonly struct WheelVisualPose
+    {
+        public readonly Vec3 CenterWorld;
+        public readonly Quat OrientationWorld;
+        public readonly double CompressionMeters;
+
+        public WheelVisualPose(in Vec3 centerWorld, in Quat orientationWorld, double compressionMeters)
+        {
+            CenterWorld = centerWorld;
+            OrientationWorld = orientationWorld;
+            CompressionMeters = compressionMeters;
+        }
+    }
+
+    /// <summary>
+    /// Immutable visual snapshot consumed by presentation engines (Unity 6 in MVP) for smooth frame interpolation (ARCH-01).
+    /// </summary>
+    public readonly struct VehicleVisualSnapshot
+    {
+        public readonly Vec3 ChassisPosition;
+        public readonly Quat ChassisOrientation;
+        public readonly WheelVisualPose FrontLeftWheel;
+        public readonly WheelVisualPose FrontRightWheel;
+        public readonly WheelVisualPose RearLeftWheel;
+        public readonly WheelVisualPose RearRightWheel;
+
+        public VehicleVisualSnapshot(
+            in Vec3 chassisPosition,
+            in Quat chassisOrientation,
+            in WheelVisualPose fl,
+            in WheelVisualPose fr,
+            in WheelVisualPose rl,
+            in WheelVisualPose rr)
+        {
+            ChassisPosition = chassisPosition;
+            ChassisOrientation = chassisOrientation;
+            FrontLeftWheel = fl;
+            FrontRightWheel = fr;
+            RearLeftWheel = rl;
+            RearRightWheel = rr;
+        }
+
+        public static VehicleVisualSnapshot Interpolate(in VehicleVisualSnapshot prev, in VehicleVisualSnapshot curr, double alpha)
+        {
+            double t = MathUtil.Clamp01(alpha);
+            return new VehicleVisualSnapshot(
+                Vec3.Lerp(prev.ChassisPosition, curr.ChassisPosition, t),
+                Quat.Slerp(prev.ChassisOrientation, curr.ChassisOrientation, t),
+                InterpolateWheel(prev.FrontLeftWheel, curr.FrontLeftWheel, t),
+                InterpolateWheel(prev.FrontRightWheel, curr.FrontRightWheel, t),
+                InterpolateWheel(prev.RearLeftWheel, curr.RearLeftWheel, t),
+                InterpolateWheel(prev.RearRightWheel, curr.RearRightWheel, t));
+        }
+
+        private static WheelVisualPose InterpolateWheel(in WheelVisualPose a, in WheelVisualPose b, double t) =>
+            new WheelVisualPose(
+                Vec3.Lerp(a.CenterWorld, b.CenterWorld, t),
+                Quat.Slerp(a.OrientationWorld, b.OrientationWorld, t),
+                MathUtil.Lerp(a.CompressionMeters, b.CompressionMeters, t));
+    }
+
+    /// <summary>
+    /// Engine-agnostic Fixed-Timestep single-vehicle causal physics simulation (ARCH-01 / PHYS-01).
+    /// </summary>
+    public sealed class VehicleSimulation
+    {
+        public const double DefaultFixedDeltaTime = 1.0 / 120.0;
+
+        private readonly VehicleSpec _spec;
+        private readonly VehicleSetup _setup;
+        private readonly IWorldCollisionQuery _world;
+        private readonly RigidBody6Dof _rigidBody;
+        private readonly WheelDynamicState[] _wheels;
+        private readonly List<IExternalForceSource> _externalForces = new List<IExternalForceSource>();
+        private readonly double[] _driveTorqueScratch = new double[4];
+        private readonly double[] _brakeTorqueScratch = new double[4];
+        private readonly double[] _effectiveWheelInertiaScratch = new double[4];
+
+        private PowertrainState _powertrain;
+        private PhysicsProfile _activeProfile;
+        private SessionCapabilityFlags _sessionCapabilities;
+        private long _tick;
+        private double _elapsedSeconds;
+        private double _cumulativeDistanceMeters;
+        private double _cumulativeDamageNormalized;
+
+        public VehicleSpec Spec => _spec;
+        public VehicleSetup Setup => _setup;
+        public PhysicsProfile ActiveProfile => _activeProfile;
+        public SessionCapabilityFlags SessionCapabilities => _sessionCapabilities;
+        public VehicleInputFrame LastInput { get; private set; }
+        public VehiclePhysicalState CurrentState { get; private set; }
+        public VehicleVisualSnapshot CurrentVisualSnapshot { get; private set; }
+
+        public VehicleSimulation(
+            VehicleSpec spec,
+            VehicleSetup setup,
+            PhysicsProfile initialProfile,
+            SessionCapabilityFlags sessionCapabilities,
+            IWorldCollisionQuery worldCollisionQuery,
+            Vec3 initialPosition,
+            Quat initialOrientation)
+        {
+            _spec = spec ?? throw new ArgumentNullException(nameof(spec));
+            _setup = (setup ?? throw new ArgumentNullException(nameof(setup))).Clone();
+            _activeProfile = initialProfile ?? throw new ArgumentNullException(nameof(initialProfile));
+            _sessionCapabilities = sessionCapabilities;
+            _world = worldCollisionQuery ?? throw new ArgumentNullException(nameof(worldCollisionQuery));
+
+            _rigidBody = new RigidBody6Dof(_spec, _setup, initialPosition, initialOrientation);
+            _wheels = new[]
+            {
+                WheelDynamicState.CreateInitial(),
+                WheelDynamicState.CreateInitial(),
+                WheelDynamicState.CreateInitial(),
+                WheelDynamicState.CreateInitial()
+            };
+            _powertrain = PowertrainState.CreateInitial(_spec);
+
+            RefreshStateAndVisualSnapshot();
+        }
+
+        /// <summary>
+        /// Hot-swaps the active PhysicsProfile while preserving vehicle velocity, wheel spin, RPM, and physical continuity (PHYS-01).
+        /// </summary>
+        public void SwitchPhysicsProfile(PhysicsProfile newProfile, SessionCapabilityFlags? updatedCapabilities = null)
+        {
+            _activeProfile = newProfile ?? throw new ArgumentNullException(nameof(newProfile));
+            if (updatedCapabilities.HasValue)
+                _sessionCapabilities = updatedCapabilities.Value;
+        }
+
+        public void ApplyUpdatedSetup(VehicleSetup newSetup)
+        {
+            if (newSetup == null) throw new ArgumentNullException(nameof(newSetup));
+            _setup.FrontSpringRateNPerM = newSetup.FrontSpringRateNPerM;
+            _setup.RearSpringRateNPerM = newSetup.RearSpringRateNPerM;
+            _setup.FrontDamperNSecPerM = newSetup.FrontDamperNSecPerM;
+            _setup.RearDamperNSecPerM = newSetup.RearDamperNSecPerM;
+            _setup.SuspensionRestLengthMeters = newSetup.SuspensionRestLengthMeters;
+            _setup.SuspensionMaxTravelMeters = newSetup.SuspensionMaxTravelMeters;
+            _setup.FrontAntiRollStiffnessNPerM = newSetup.FrontAntiRollStiffnessNPerM;
+            _setup.RearAntiRollStiffnessNPerM = newSetup.RearAntiRollStiffnessNPerM;
+            _setup.FrontCamberDegrees = newSetup.FrontCamberDegrees;
+            _setup.RearCamberDegrees = newSetup.RearCamberDegrees;
+            _setup.BrakeBiasFront = newSetup.BrakeBiasFront;
+            _setup.FinalDriveRatio = newSetup.FinalDriveRatio;
+            _setup.ReverseGearRatio = newSetup.ReverseGearRatio;
+            _setup.ForwardGearRatios = (double[])newSetup.ForwardGearRatios.Clone();
+            _setup.LsdLockingCoefficient = newSetup.LsdLockingCoefficient;
+            _setup.AdditionalMountedMassKg = newSetup.AdditionalMountedMassKg;
+            _setup.AdditionalMassLocalOffset = newSetup.AdditionalMassLocalOffset;
+
+            _rigidBody.RecalculateMassProperties(_spec, _setup);
+        }
+
+        public void RegisterExternalForceSource(IExternalForceSource source)
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            if (!_externalForces.Contains(source))
+                _externalForces.Add(source);
+        }
+
+        public void UnregisterExternalForceSource(IExternalForceSource source) =>
+            _externalForces.Remove(source);
+
+        public void ResetVehicle(in Vec3 position, in Quat orientation)
+        {
+            _rigidBody.ResetPose(position, orientation);
+            for (int i = 0; i < 4; i++)
+                _wheels[i] = WheelDynamicState.CreateInitial();
+            _powertrain = PowertrainState.CreateInitial(_spec);
+            _tick = 0;
+            _elapsedSeconds = 0.0;
+            _cumulativeDistanceMeters = 0.0;
+            _cumulativeDamageNormalized = 0.0;
+            RefreshStateAndVisualSnapshot();
+        }
+
+        public VehiclePhysicalState Step(in VehicleInputFrame input, double fixedDt = DefaultFixedDeltaTime)
+        {
+            if (fixedDt <= 0.0)
+                throw new ArgumentOutOfRangeException(nameof(fixedDt), "Fixed timestep must be positive.");
+
+            LastInput = input;
+
+            // 1. Gravity & aerodynamic drag/downforce
+            _rigidBody.ApplyGravityAndAerodynamics(_spec);
+
+            // 2. 4-corner suspension raycasts, spring/damper & anti-roll bar normal loads Fz
+            SuspensionAndTireSolver.StepSuspension(_spec, _setup, _rigidBody, _world, _wheels, input.Steer, fixedDt);
+
+            // 3. Powertrain (engine torque curve, clutch, gearbox, LSD, Nitrous, coolant) & friction brakes
+            PowertrainAndBrakeSolver.StepPowertrainAndBrakes(
+                _spec,
+                _setup,
+                _activeProfile,
+                _sessionCapabilities,
+                input,
+                _rigidBody,
+                ref _powertrain,
+                _wheels,
+                _driveTorqueScratch,
+                _brakeTorqueScratch,
+                _effectiveWheelInertiaScratch,
+                fixedDt);
+
+            // 4. Combined-slip tire forces, load sensitivity, thermal/wear & profile stability parameters
+            double brakeOrHandbrake = System.Math.Max(input.Brake, input.Handbrake);
+            SuspensionAndTireSolver.StepTireForcesAndWheelSpin(
+                _spec,
+                _setup,
+                _activeProfile,
+                _rigidBody,
+                _wheels,
+                _driveTorqueScratch,
+                _brakeTorqueScratch,
+                _effectiveWheelInertiaScratch,
+                input.Throttle,
+                brakeOrHandbrake,
+                input.Steer,
+                fixedDt);
+
+            // 5. Extensible external-force hook (harpoons/winches/tethers when enabled by active PhysicsProfile)
+            if (_activeProfile.AllowExternalForceAttachments && _externalForces.Count > 0)
+            {
+                VehiclePhysicalState snapshotBeforeExternal = CurrentState;
+                for (int i = 0; i < _externalForces.Count; i++)
+                {
+                    IExternalForceSource src = _externalForces[i];
+                    if (src.IsActive && src.TryComputeForce(snapshotBeforeExternal, fixedDt, out PointForceCommand cmd))
+                    {
+                        _rigidBody.AddForceAtWorldPoint(cmd.WorldForceNewton, cmd.WorldApplicationPoint);
+                    }
+                }
+            }
+
+            // 6. Symplectic 6-DOF integration & static collision penetration rebound
+            Vec3 prevPos = _rigidBody.Position;
+            _rigidBody.Integrate(_spec, _world, fixedDt);
+
+            if (_rigidBody.LastCollisionImpulseNewtonSec > 2500.0)
+            {
+                double rawDamage = (_rigidBody.LastCollisionImpulseNewtonSec - 2500.0) / 45000.0;
+                _cumulativeDamageNormalized = MathUtil.Clamp01(
+                    _cumulativeDamageNormalized + rawDamage * _activeProfile.CollisionDamageScale);
+            }
+
+            _tick++;
+            _elapsedSeconds += fixedDt;
+            _cumulativeDistanceMeters += (_rigidBody.Position - prevPos).Length;
+
+            RefreshStateAndVisualSnapshot();
+            return CurrentState;
+        }
+
+        private void RefreshStateAndVisualSnapshot()
+        {
+            Vec3 localVel = _rigidBody.Orientation.InverseRotate(_rigidBody.LinearVelocity);
+            Vec3 localAcc = _rigidBody.Orientation.InverseRotate(_rigidBody.LastLinearAccelerationWorld);
+            Vec3 localOmega = _rigidBody.Orientation.InverseRotate(_rigidBody.AngularVelocity);
+
+            double speedMps = _rigidBody.LinearVelocity.Length;
+            double longG = localAcc.Z / RigidBody6Dof.GravityMps2;
+            double latG = localAcc.X / RigidBody6Dof.GravityMps2;
+            double yawDegPerSec = localOmega.Y * MathUtil.Rad2Deg;
+
+            CurrentState = new VehiclePhysicalState(
+                _tick,
+                _elapsedSeconds,
+                _cumulativeDistanceMeters,
+                _rigidBody.Position,
+                _rigidBody.Orientation,
+                _rigidBody.LinearVelocity,
+                _rigidBody.AngularVelocity,
+                speedMps,
+                localVel.Z,
+                localVel.X,
+                longG,
+                latG,
+                yawDegPerSec,
+                _powertrain,
+                _wheels[0],
+                _wheels[1],
+                _wheels[2],
+                _wheels[3],
+                _cumulativeDamageNormalized);
+
+            CurrentVisualSnapshot = new VehicleVisualSnapshot(
+                _rigidBody.Position,
+                _rigidBody.Orientation,
+                BuildWheelVisualPose(0),
+                BuildWheelVisualPose(1),
+                BuildWheelVisualPose(2),
+                BuildWheelVisualPose(3));
+        }
+
+        private WheelVisualPose BuildWheelVisualPose(int index)
+        {
+            ref WheelDynamicState w = ref _wheels[index];
+            Quat steerRot = Quat.FromAxisAngle(Vec3.Up, w.SteerAngleRadians);
+            Quat spinRot = Quat.FromAxisAngle(Vec3.Right, w.RotationAngleRadians);
+            Quat worldWheelRot = _rigidBody.Orientation * steerRot * spinRot;
+            Vec3 center = w.WheelCenterWorld.LengthSquared > 0.0
+                ? w.WheelCenterWorld
+                : _rigidBody.LocalToWorldPoint(_spec.GetWheelMountLocalPosition((WheelIndex)index) + new Vec3(0.0, -_setup.SuspensionRestLengthMeters, 0.0));
+            return new WheelVisualPose(center, worldWheelRot, w.CompressionMeters);
+        }
+    }
+}

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>Blacktop.Core</RootNamespace>
+    <AssemblyName>Blacktop.Core</AssemblyName>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+</Project>

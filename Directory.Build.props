@@ -1,0 +1,7 @@
+<Project>
+  <PropertyGroup>
+    <!-- Isolate MSBuild bin/ and obj/ outside core/ so Unity UPM local package import never collides with generated AssemblyInfo.cs -->
+    <BaseIntermediateOutputPath>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '.dotnet-build', 'obj', '$(MSBuildProjectName)'))</BaseIntermediateOutputPath>
+    <BaseOutputPath>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '.dotnet-build', 'bin', '$(MSBuildProjectName)'))</BaseOutputPath>
+  </PropertyGroup>
+</Project>

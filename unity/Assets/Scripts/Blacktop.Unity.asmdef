@@ -1,0 +1,16 @@
+{
+  "name": "Blacktop.Unity",
+  "rootNamespace": "Blacktop.Unity",
+  "references": [
+    "Blacktop.Core"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

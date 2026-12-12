@@ -136,3 +136,39 @@ crashlytics-build.properties
 
 # Auto-generated cache in Assets folder
 /[Aa]ssets/[Ss]ceneDependencyCache*
+
+# ============================================================================
+# Blacktop Syndicate Monorepo Overrides (docs/ | core/ | tests/ | unity/)
+# ============================================================================
+# Isolated .NET build artifacts (configured via Directory.Build.props)
+/.dotnet-build/
+/[Bb]in/
+**/[Bb]in/
+**/[Oo]bj/
+
+# Exported runtime telemetry logs
+/TelemetryExports/
+/unity/TelemetryExports/
+
+# Unity 6 project located under /unity/ subfolder
+/unity/.utmp/
+/unity/[Ll]ibrary/
+/unity/[Tt]emp/
+/unity/[Oo]bj/
+/unity/[Bb]uild/
+/unity/[Bb]uilds/
+/unity/[Ll]ogs/
+/unity/[Uu]ser[Ss]ettings/
+/unity/[Mm]emory[Cc]aptures/
+/unity/[Rr]ecordings/
+/unity/ServerData/
+/unity/UIElementsSchema/
+/unity/[Aa]ssets/_Recovery/
+/unity/[Aa]ssets/_Recovery.meta
+/unity/[Aa]ssets/[Ss]ceneDependencyCache*
+
+# Track Pure C# monorepo solution and project files (override Unity's global *.sln / *.csproj ignore)
+!/BlacktopSyndicate.sln
+!/core/*.csproj
+!/tests/*.csproj
+
