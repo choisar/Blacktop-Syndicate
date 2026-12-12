@@ -13,6 +13,10 @@ namespace Blacktop.Core.Physics
         public double NitrousRemainingSeconds;
         public bool IsNitrousActive;
         public double CurrentEngineTorqueNm;
+        public double EngineLoadNormalized;
+        public bool IsRevLimiterActive;
+        public int LastShiftDirection; // -1 downshift, 0 none, +1 upshift
+        public int ShiftEventCounter;
 
         public static PowertrainState CreateInitial(in VehicleSpec spec) =>
             new PowertrainState
@@ -114,6 +118,8 @@ namespace Blacktop.Core.Physics
 
             double netEngineTorque = combustionTorque - pumpingFrictionTorque * (1.0 - 0.6 * effectiveThrottle);
             pt.CurrentEngineTorqueNm = netEngineTorque;
+            pt.EngineLoadNormalized = MathUtil.Clamp01(effectiveThrottle * (0.35 + 0.65 * (basePeakTorque / 500.0)));
+            pt.IsRevLimiterActive = pt.EngineRpm >= spec.RedlineRpm && throttle > 0.05;
 
             // Progressive launch clutch modulation: slips near ~2,800 rpm at launch and locks smoothly once rolling
             double rearAvgWheelOmega = 0.5 * (wheels[2].AngularVelocityRadPerSec + wheels[3].AngularVelocityRadPerSec);
@@ -248,7 +254,7 @@ namespace Blacktop.Core.Physics
                 int desired = System.Math.Clamp(pt.CurrentGear + input.ManualShiftDelta, -1, maxForwardGear);
                 if (desired != pt.CurrentGear)
                 {
-                    pt.CurrentGear = desired;
+                    RegisterShift(ref pt, desired);
                     pt.ShiftTimerSeconds = ShiftCutDurationSec;
                 }
                 return;
@@ -264,29 +270,40 @@ namespace Blacktop.Core.Physics
                 double redlineWheelOmega = (spec.RedlineRpm * 2.0 * System.Math.PI / 60.0) / System.Math.Max(currentRatio, 0.1);
                 double gearTopRoadSpeedMps = redlineWheelOmega * spec.WheelRadiusMeters;
 
-                // Validate road speed >= 80% of current gear top speed so pure wheelspin never false-shifts into 6th gear
+                // Validate road speed >= 86% of current gear top speed so wheelspin never false-shifts into 2nd gear and hunts
                 if (pt.EngineRpm >= spec.RedlineRpm * 0.93 &&
-                    fwdSpeed >= gearTopRoadSpeedMps * 0.80 &&
+                    fwdSpeed >= gearTopRoadSpeedMps * 0.86 &&
                     pt.CurrentGear < maxForwardGear)
                 {
-                    pt.CurrentGear++;
+                    RegisterShift(ref pt, pt.CurrentGear + 1);
                     pt.ShiftTimerSeconds = ShiftCutDurationSec;
                 }
                 else if (pt.CurrentGear > 1)
                 {
                     double lowerRatio = GetTotalGearRatio(setup, pt.CurrentGear - 1);
                     double rpmInLowerGear = (fwdSpeed / spec.WheelRadiusMeters) * lowerRatio * (60.0 / (2.0 * System.Math.PI));
-                    if (pt.EngineRpm <= spec.RedlineRpm * 0.44 && rpmInLowerGear < spec.RedlineRpm * 0.78)
+                    // [Prototype / Non-Final — PHYS-MODEL DEFERRED] Sport downshift: aggressive under braking (0.62), hysteresis-safe on cruise (0.44)
+                    double downshiftRpmFraction = input.Brake > 0.15 ? 0.62 : 0.44;
+                    if (pt.EngineRpm <= spec.RedlineRpm * downshiftRpmFraction && rpmInLowerGear < spec.RedlineRpm * 0.84)
                     {
-                        pt.CurrentGear--;
+                        RegisterShift(ref pt, pt.CurrentGear - 1);
                         pt.ShiftTimerSeconds = ShiftCutDurationSec;
                     }
                 }
             }
             else if (pt.CurrentGear == 0 && input.Throttle > 0.1 && fwdSpeed >= -0.5)
             {
-                pt.CurrentGear = 1;
+                RegisterShift(ref pt, 1);
             }
+        }
+
+        private static void RegisterShift(ref PowertrainState pt, int newGear)
+        {
+            if (newGear == pt.CurrentGear)
+                return;
+            pt.LastShiftDirection = newGear > pt.CurrentGear ? 1 : -1;
+            pt.ShiftEventCounter++;
+            pt.CurrentGear = newGear;
         }
 
         private static double GetTotalGearRatio(in VehicleSetup setup, int gear)

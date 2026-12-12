@@ -63,6 +63,11 @@ namespace Blacktop.Core.Physics
         public readonly WheelDynamicState RearLeft;
         public readonly WheelDynamicState RearRight;
         public readonly double CumulativeStructuralDamageNormalized;
+        public readonly double MaxTireSlipIntensity;
+        public readonly double FrontTireSlipIntensity;
+        public readonly double RearTireSlipIntensity;
+        public readonly double LastCollisionImpulseNewtonSec;
+        public readonly bool IsAirborne;
 
         public VehiclePhysicalState(
             long tick,
@@ -83,7 +88,10 @@ namespace Blacktop.Core.Physics
             in WheelDynamicState fr,
             in WheelDynamicState rl,
             in WheelDynamicState rr,
-            double cumulativeStructuralDamageNormalized)
+            double cumulativeStructuralDamageNormalized,
+            double frontTireSlipIntensity,
+            double rearTireSlipIntensity,
+            double lastCollisionImpulseNewtonSec = 0.0)
         {
             Tick = tick;
             ElapsedSeconds = elapsedSeconds;
@@ -105,6 +113,11 @@ namespace Blacktop.Core.Physics
             RearLeft = rl;
             RearRight = rr;
             CumulativeStructuralDamageNormalized = cumulativeStructuralDamageNormalized;
+            FrontTireSlipIntensity = frontTireSlipIntensity;
+            RearTireSlipIntensity = rearTireSlipIntensity;
+            MaxTireSlipIntensity = System.Math.Max(frontTireSlipIntensity, rearTireSlipIntensity);
+            LastCollisionImpulseNewtonSec = lastCollisionImpulseNewtonSec;
+            IsAirborne = !fl.IsGrounded && !fr.IsGrounded && !rl.IsGrounded && !rr.IsGrounded;
         }
 
         public WheelDynamicState GetWheel(WheelIndex index)
@@ -201,6 +214,7 @@ namespace Blacktop.Core.Physics
         private PowertrainState _powertrain;
         private PhysicsProfile _activeProfile;
         private SessionCapabilityFlags _sessionCapabilities;
+        private ArcadeHandlingTimers _arcadeTimers;
         private long _tick;
         private double _elapsedSeconds;
         private double _cumulativeDistanceMeters;
@@ -292,6 +306,7 @@ namespace Blacktop.Core.Physics
             for (int i = 0; i < 4; i++)
                 _wheels[i] = WheelDynamicState.CreateInitial();
             _powertrain = PowertrainState.CreateInitial(_spec);
+            _arcadeTimers = default;
             _tick = 0;
             _elapsedSeconds = 0.0;
             _cumulativeDistanceMeters = 0.0;
@@ -341,7 +356,14 @@ namespace Blacktop.Core.Physics
                 input.Throttle,
                 brakeOrHandbrake,
                 input.Steer,
-                fixedDt);
+                fixedDt,
+                in _arcadeTimers);
+
+            // 4b. ArcadeCarPhysics (MIT) timers & in-flight roll/pitch leveling stabilization
+            bool allAirborne = !_wheels[0].IsGrounded && !_wheels[1].IsGrounded && !_wheels[2].IsGrounded && !_wheels[3].IsGrounded;
+            ArcadeCarPhysicsPort.UpdateTimers(ref _arcadeTimers, allAirborne, input.Handbrake > 0.1, in _activeProfile, fixedDt);
+            if (allAirborne && _activeProfile.FlightStabilizationGain > 0.0)
+                ArcadeCarPhysicsPort.ApplyInFlightStabilization(_rigidBody, in _activeProfile, fixedDt);
 
             // 5. Extensible external-force hook (harpoons/winches/tethers when enabled by active PhysicsProfile)
             if (_activeProfile.AllowExternalForceAttachments && _externalForces.Count > 0)
@@ -406,7 +428,10 @@ namespace Blacktop.Core.Physics
                 _wheels[1],
                 _wheels[2],
                 _wheels[3],
-                _cumulativeDamageNormalized);
+                _cumulativeDamageNormalized,
+                System.Math.Max(_wheels[0].TireSlipIntensityNormalized, _wheels[1].TireSlipIntensityNormalized),
+                System.Math.Max(_wheels[2].TireSlipIntensityNormalized, _wheels[3].TireSlipIntensityNormalized),
+                _rigidBody.LastCollisionImpulseNewtonSec);
 
             CurrentVisualSnapshot = new VehicleVisualSnapshot(
                 _rigidBody.Position,

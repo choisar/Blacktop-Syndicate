@@ -1,3 +1,4 @@
+using System;
 using Blacktop.Core.Math;
 using Blacktop.Core.Physics;
 using Blacktop.Core.Profiles;
@@ -16,6 +17,18 @@ namespace Blacktop.Unity.Runtime
         private const double FixedStepSeconds = VehicleSimulation.DefaultFixedDeltaTime; // 1 / 120 s
         private const int MaxSubstepsPerFrame = 12;
 
+        private const float ReverseEngageThrottleReleaseSeconds = 0.2f;
+
+        public struct ExternalDriverOverride
+        {
+            public bool Active;
+            public float Throttle;
+            public float Brake;
+            public float Steer;
+            public float Handbrake;
+            public bool Nitrous;
+        }
+
         [Header("Visual Rig Transforms")]
         public Transform chassisVisualRoot;
         public Transform wheelFrontLeft;
@@ -23,9 +36,10 @@ namespace Blacktop.Unity.Runtime
         public Transform wheelRearLeft;
         public Transform wheelRearRight;
         public Renderer brakeLightRenderer;
+        public GameObject nitrousFlameVisualRoot;
 
         [Header("Spawn Pose")]
-        public Vector3 spawnPosition = new Vector3(0f, 0.62f, -180f);
+        public Vector3 spawnPosition = new Vector3(-210f, 0.62f, 0f);
         public Vector3 spawnEulerDegrees = Vector3.zero;
 
         [Header("Session Defaults")]
@@ -43,15 +57,28 @@ namespace Blacktop.Unity.Runtime
         private VehicleVisualSnapshot _currSnapshot;
         private double _accumulatorSeconds;
 
-        private float _smoothedSteer;
-        private float _smoothedThrottle;
-        private float _smoothedBrake;
+        private readonly DriverInputConditioner _inputConditioner = new DriverInputConditioner();
+        private ExternalDriverOverride _externalOverride;
         private int _pendingShiftDelta;
+        private float _throttleReleasedSeconds;
+
+        /// <summary>Raised after the vehicle is reset to spawn (clear skidmarks, smoke, etc.).</summary>
+        public event Action OnVehicleReset;
 
         public VehicleSimulation Simulation => _simulation;
         public TelemetryRecorder TelemetryRecorder => _telemetryRecorder;
         public bool IsStreetActionActive =>
             _simulation != null && _simulation.ActiveProfile.ProfileId == PhysicsProfilePresets.StreetActionId;
+
+        /// <summary>Last driver pedal demand (post reverse mapping, pre smoothing), 0..1.</summary>
+        public float RawThrottle { get; private set; }
+        public float RawBrake { get; private set; }
+        public float SmoothedThrottle => (float)_inputConditioner.SmoothedThrottle;
+        public float SmoothedBrake => (float)_inputConditioner.SmoothedBrake;
+        public float SmoothedSteer => (float)_inputConditioner.SmoothedSteer;
+
+        public void SetExternalDriverOverride(ExternalDriverOverride ov) => _externalOverride = ov;
+        public void ClearExternalDriverOverride() => _externalOverride.Active = false;
 
         public void Initialize(UnityWorldCollisionQueryAdapter worldQuery)
         {
@@ -151,6 +178,21 @@ namespace Blacktop.Unity.Runtime
             }
         }
 
+        /// <summary>Applies a (cloned) setup to the live simulation; core recomputes mass properties.</summary>
+        public void ApplyLiveSetup(VehicleSetup setup)
+        {
+            if (_simulation == null || setup == null)
+                return;
+            _simulation.ApplyUpdatedSetup(setup);
+        }
+
+        public void ResetSetupToBaseline()
+        {
+            if (_simulation == null)
+                return;
+            _simulation.ApplyUpdatedSetup(PrototypeVehicleCatalog.CreateBaselineSetup());
+        }
+
         public void ResetToSpawn()
         {
             if (_simulation == null)
@@ -161,6 +203,10 @@ namespace Blacktop.Unity.Runtime
             _prevSnapshot = _simulation.CurrentVisualSnapshot;
             _currSnapshot = _simulation.CurrentVisualSnapshot;
             _accumulatorSeconds = 0.0;
+            _inputConditioner.Reset();
+            _throttleReleasedSeconds = 0f;
+
+            OnVehicleReset?.Invoke();
         }
 
         private void HandleDiscreteHotkeys()
@@ -185,41 +231,79 @@ namespace Blacktop.Unity.Runtime
 
         private VehicleInputFrame SampleDriverInput(float dt)
         {
-            float rawThrottle = (Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.UpArrow)) ? 1f : 0f;
-            float rawBrake = (Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow)) ? 1f : 0f;
+            VehiclePhysicalState state = _simulation.CurrentState;
+            float rawThrottle;
+            float rawBrake;
+            float rawSteer;
+            float handbrake;
+            bool nitrous;
 
-            float rawSteer = 0f;
-            if (Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow)) rawSteer -= 1f;
-            if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow)) rawSteer += 1f;
+            if (_externalOverride.Active)
+            {
+                rawThrottle = Mathf.Clamp01(_externalOverride.Throttle);
+                rawBrake = Mathf.Clamp01(_externalOverride.Brake);
+                rawSteer = Mathf.Clamp(_externalOverride.Steer, -1f, 1f);
+                handbrake = Mathf.Clamp01(_externalOverride.Handbrake);
+                nitrous = _externalOverride.Nitrous;
+            }
+            else
+            {
+                bool wHeld = Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.UpArrow);
+                bool sHeld = Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow);
 
-            // Blend analog gamepad axis when present
-            float axisH = Input.GetAxisRaw("Horizontal");
-            if (Mathf.Abs(axisH) > Mathf.Abs(rawSteer))
-                rawSteer = axisH;
+                rawThrottle = wHeld ? 1f : 0f;
+                rawBrake = sHeld ? 1f : 0f;
 
-            // Progressive speed-sensitive keyboard steering smoothing for high-speed controllability
-            float speedKph = (float)_simulation.CurrentState.SpeedKph;
-            float maxSteerFactorAtSpeed = Mathf.Lerp(1.0f, 0.42f, Mathf.Clamp01(speedKph / 210f));
-            float targetSteer = rawSteer * maxSteerFactorAtSpeed;
-            float steerRate = Mathf.Abs(targetSteer) > Mathf.Abs(_smoothedSteer) ? 4.8f : 7.5f;
-            _smoothedSteer = Mathf.MoveTowards(_smoothedSteer, targetSteer, steerRate * dt);
+                int gear = state.Powertrain.CurrentGear;
+                float fwdSpeed = (float)state.ForwardSpeedMps;
 
-            _smoothedThrottle = Mathf.MoveTowards(_smoothedThrottle, rawThrottle, 7.0f * dt);
-            _smoothedBrake = Mathf.MoveTowards(_smoothedBrake, rawBrake, 9.0f * dt);
+                _throttleReleasedSeconds = wHeld ? 0f : _throttleReleasedSeconds + dt;
 
-            float handbrake = Input.GetKey(KeyCode.Space) ? 1f : 0f;
-            bool nitrous = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+                // Arcade auto-reverse (logic lives in the bridge, not core)
+                if (autoShiftAssist)
+                {
+                    if (gear == -1)
+                    {
+                        rawThrottle = sHeld ? 1f : 0f;
+                        rawBrake = wHeld ? 1f : 0f;
+                        if (wHeld && fwdSpeed > -0.8f)
+                            _pendingShiftDelta = 1;
+                    }
+                    else if (gear >= 0 && fwdSpeed < 0.8f && sHeld && !wHeld
+                        && _throttleReleasedSeconds > ReverseEngageThrottleReleaseSeconds)
+                    {
+                        _pendingShiftDelta = -1;
+                    }
+                }
 
-            return new VehicleInputFrame(
-                throttle: _smoothedThrottle,
-                brake: _smoothedBrake,
-                steer: _smoothedSteer,
+                rawSteer = 0f;
+                if (Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow)) rawSteer -= 1f;
+                if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow)) rawSteer += 1f;
+
+                float axisH = Input.GetAxisRaw("Horizontal");
+                if (Mathf.Abs(axisH) > Mathf.Abs(rawSteer))
+                    rawSteer = axisH;
+
+                handbrake = Input.GetKey(KeyCode.Space) ? 1f : 0f;
+                nitrous = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+            }
+
+            RawThrottle = rawThrottle;
+            RawBrake = rawBrake;
+
+            return _inputConditioner.Condition(
+                rawThrottle: rawThrottle,
+                rawBrake: rawBrake,
+                rawSteer: rawSteer,
                 handbrake: handbrake,
-                clutchDisengage: 0.0,
                 manualShiftDelta: _pendingShiftDelta,
                 autoShiftAssist: autoShiftAssist,
                 nitrousPressed: nitrous,
-                requestElectronicAssists: requestElectronicAssists);
+                requestElectronicAssists: requestElectronicAssists,
+                spec: _simulation.Spec,
+                profile: _simulation.ActiveProfile,
+                state: state,
+                dt: dt);
         }
 
         private void ApplyVisualPose(in VehicleVisualSnapshot pose, bool braking)
@@ -241,6 +325,13 @@ namespace Blacktop.Unity.Runtime
                 brakeLightRenderer.material.color = braking
                     ? new Color(1.0f, 0.15f, 0.1f)
                     : new Color(0.32f, 0.04f, 0.04f);
+            }
+
+            if (nitrousFlameVisualRoot != null && _simulation != null)
+            {
+                bool nosActive = _simulation.CurrentState.Powertrain.IsNitrousActive;
+                if (nitrousFlameVisualRoot.activeSelf != nosActive)
+                    nitrousFlameVisualRoot.SetActive(nosActive);
             }
         }
     }

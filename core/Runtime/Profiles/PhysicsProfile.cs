@@ -22,6 +22,14 @@ namespace Blacktop.Core.Profiles
         public double CollisionDamageScale { get; }
         public bool AllowElectronicAssists { get; }
         public bool AllowExternalForceAttachments { get; }
+        public double YawStabilityDeadzoneDeg { get; }
+        public double OptimalSlipSteerLimitGain { get; }
+        public double SelfAligningCountersteerGain { get; }
+        public double ArcadeLateralGripBlend { get; }
+        public double FlightStabilizationGain { get; }
+        public double FlightAngularDamping { get; }
+        public double HandbrakeDriftDecaySeconds { get; }
+        public double AfterFlightSlipperySeconds { get; }
 
         public PhysicsProfile(
             string profileId,
@@ -36,7 +44,15 @@ namespace Blacktop.Core.Profiles
             double wearRateScale,
             double collisionDamageScale,
             bool allowElectronicAssists,
-            bool allowExternalForceAttachments)
+            bool allowExternalForceAttachments,
+            double yawStabilityDeadzoneDeg = 0.0,
+            double optimalSlipSteerLimitGain = 0.0,
+            double selfAligningCountersteerGain = 0.0,
+            double arcadeLateralGripBlend = 0.0,
+            double flightStabilizationGain = 0.0,
+            double flightAngularDamping = 0.0,
+            double handbrakeDriftDecaySeconds = 0.0,
+            double afterFlightSlipperySeconds = 0.0)
         {
             if (string.IsNullOrWhiteSpace(profileId))
                 throw new ArgumentException("ProfileId cannot be null or whitespace.", nameof(profileId));
@@ -54,6 +70,14 @@ namespace Blacktop.Core.Profiles
             CollisionDamageScale = collisionDamageScale;
             AllowElectronicAssists = allowElectronicAssists;
             AllowExternalForceAttachments = allowExternalForceAttachments;
+            YawStabilityDeadzoneDeg = yawStabilityDeadzoneDeg;
+            OptimalSlipSteerLimitGain = optimalSlipSteerLimitGain;
+            SelfAligningCountersteerGain = selfAligningCountersteerGain;
+            ArcadeLateralGripBlend = arcadeLateralGripBlend;
+            FlightStabilizationGain = flightStabilizationGain;
+            FlightAngularDamping = flightAngularDamping;
+            HandbrakeDriftDecaySeconds = handbrakeDriftDecaySeconds;
+            AfterFlightSlipperySeconds = afterFlightSlipperySeconds;
         }
     }
 
@@ -103,7 +127,15 @@ namespace Blacktop.Core.Profiles
                 wearRateScale: 1.00,
                 collisionDamageScale: 1.00,
                 allowElectronicAssists: false,
-                allowExternalForceAttachments: false);
+                allowExternalForceAttachments: false,
+                yawStabilityDeadzoneDeg: 0.0, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                optimalSlipSteerLimitGain: 0.78, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                selfAligningCountersteerGain: 0.0, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                arcadeLateralGripBlend: 0.0, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                flightStabilizationGain: 1.8, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                flightAngularDamping: 0.6, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                handbrakeDriftDecaySeconds: 0.0, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                afterFlightSlipperySeconds: 0.0); // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
 
         /// <summary>
         /// Unified Shared Open World, Illegal Street Race, Vehicle-Action Heist & Police Pursuit profile.
@@ -114,17 +146,25 @@ namespace Blacktop.Core.Profiles
         public static PhysicsProfile CreatePrototypeStreetAction() =>
             new PhysicsProfile(
                 profileId: StreetActionId,
-                lateralGripMultiplier: 1.14,
-                longitudinalGripMultiplier: 1.06,
-                postPeakGripRetention: 0.94,
-                wheelspinLateralRetention: 0.45,
-                yawStabilityAssistGain: 9000.0,
+                lateralGripMultiplier: 1.18, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                longitudinalGripMultiplier: 1.10, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                postPeakGripRetention: 0.93, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                wheelspinLateralRetention: 0.48, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                yawStabilityAssistGain: 7200.0, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
                 enableThermalSimulation: true,
                 thermalAccumulationScale: 0.25,
                 enableWearSimulation: false,
                 wearRateScale: 0.0,
                 collisionDamageScale: 0.35,
                 allowElectronicAssists: true,
-                allowExternalForceAttachments: true);
+                allowExternalForceAttachments: true,
+                yawStabilityDeadzoneDeg: 5.5, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                optimalSlipSteerLimitGain: 0.88, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                selfAligningCountersteerGain: 0.58, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                arcadeLateralGripBlend: 0.22, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                flightStabilizationGain: 16.0, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                flightAngularDamping: 5.5, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                handbrakeDriftDecaySeconds: 1.15, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                afterFlightSlipperySeconds: 0.45); // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
     }
 }

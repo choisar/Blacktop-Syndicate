@@ -1,3 +1,4 @@
+using Blacktop.Core.Physics;
 using Blacktop.Unity.Adapters;
 using UnityEngine;
 
@@ -12,32 +13,85 @@ namespace Blacktop.Unity.Runtime
         public VehicleSimulationBridge bridge;
         public Vector3 followOffset = new Vector3(0f, 2.25f, -5.8f);
         public Vector3 lookOffset = new Vector3(0f, 0.85f, 2.4f);
+        public float baseFov = 60f;
+        public float maxSpeedFov = 74f;
+        public float nitrousFovBonus = 4.5f;
 
+        private Camera _camera;
         private Vector3 _currentVelocity;
+        private float _smoothedFov;
+        private float _smoothedLongLag;
+        private float _smoothedLatLook;
+
+        private void Awake()
+        {
+            _camera = GetComponent<Camera>();
+            _smoothedFov = baseFov;
+        }
 
         private void LateUpdate()
         {
             if (target == null)
                 return;
 
-            Vector3 forwardDir = target.forward;
-            if (bridge != null && bridge.Simulation != null)
+            if (_camera == null)
             {
-                Vector3 vel = bridge.Simulation.CurrentState.LinearVelocity.ToUnity();
-                vel.y = 0f;
-                if (vel.sqrMagnitude > 9.0f)
-                    forwardDir = Vector3.Slerp(target.forward, vel.normalized, 0.55f);
+                _camera = GetComponent<Camera>();
+                _smoothedFov = baseFov;
             }
 
-            Quaternion yawBasis = Quaternion.LookRotation(new Vector3(forwardDir.x, 0f, forwardDir.z).normalized, Vector3.up);
-            Vector3 desiredPos = target.position + yawBasis * followOffset;
+            Vector3 forwardDir = target.forward;
+            float speedKph = 0f;
+            float longG = 0f;
+            float yawRateDeg = 0f;
+            bool nitrousActive = false;
+
+            if (bridge != null && bridge.Simulation != null)
+            {
+                VehiclePhysicalState s = bridge.Simulation.CurrentState;
+                speedKph = (float)s.SpeedKph;
+                longG = (float)s.LongitudinalG;
+                yawRateDeg = (float)s.YawRateDegPerSec;
+                nitrousActive = s.Powertrain.IsNitrousActive;
+
+                Vector3 vel = s.LinearVelocity.ToUnity();
+                vel.y = 0f;
+                float fwdDot = Vector3.Dot(vel, target.forward);
+                if (fwdDot > 2.5f && vel.sqrMagnitude > 6.25f)
+                {
+                    float blend = Mathf.InverseLerp(2.5f, 12f, fwdDot) * 0.50f;
+                    forwardDir = Vector3.Slerp(target.forward, vel.normalized, blend);
+                }
+            }
+
+            float targetLongLag = Mathf.Clamp(-longG * 0.65f - (nitrousActive ? 0.35f : 0f), -0.75f, 0.45f);
+            _smoothedLongLag = Mathf.Lerp(_smoothedLongLag, targetLongLag, 6f * Time.deltaTime);
+
+            float targetLatLook = Mathf.Clamp(yawRateDeg * 0.015f, -1.2f, 1.2f);
+            _smoothedLatLook = Mathf.Lerp(_smoothedLatLook, targetLatLook, 5f * Time.deltaTime);
+
+            Vector3 flatForward = new Vector3(forwardDir.x, 0f, forwardDir.z);
+            if (flatForward.sqrMagnitude < 1e-4f)
+                flatForward = Vector3.forward;
+
+            Quaternion yawBasis = Quaternion.LookRotation(flatForward.normalized, Vector3.up);
+            Vector3 dynamicFollow = followOffset + new Vector3(0f, 0f, _smoothedLongLag);
+            Vector3 desiredPos = target.position + yawBasis * dynamicFollow;
             transform.position = Vector3.SmoothDamp(transform.position, desiredPos, ref _currentVelocity, 0.08f);
 
-            Vector3 lookTarget = target.position + target.TransformDirection(lookOffset);
+            Vector3 lookTarget = target.position + target.TransformDirection(lookOffset) + target.right * _smoothedLatLook;
             transform.rotation = Quaternion.Slerp(
                 transform.rotation,
                 Quaternion.LookRotation(lookTarget - transform.position, Vector3.up),
                 14f * Time.deltaTime);
+
+            if (_camera != null)
+            {
+                float targetFov = Mathf.Lerp(baseFov, maxSpeedFov, Mathf.Clamp01(speedKph / 240f))
+                    + (nitrousActive ? nitrousFovBonus : 0f);
+                _smoothedFov = Mathf.Lerp(_smoothedFov, targetFov, 7f * Time.deltaTime);
+                _camera.fieldOfView = _smoothedFov;
+            }
         }
     }
 
@@ -47,6 +101,12 @@ namespace Blacktop.Unity.Runtime
     /// </summary>
     public sealed class PrototypeTrackBootstrap : MonoBehaviour
     {
+        public const float RingRadiusMeters = 210f;
+        public const float RingRoadWidthMeters = 26f;
+        public const float OuterWallRadiusMeters = 225f;
+        public const float InnerWallRadiusMeters = 191.5f;
+        public const float JumpRampAngleDeg = 150f;
+
         private const int IgnoreRaycastLayer = 2;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -108,64 +168,93 @@ namespace Blacktop.Unity.Runtime
             GameObject trackRoot = new GameObject("ProvingGroundTrack");
             trackRoot.transform.SetParent(transform, false);
 
-            Material asphaltMat = CreateColoredMaterial("AsphaltMat", new Color(0.18f, 0.19f, 0.21f));
-            Material apronMat = CreateColoredMaterial("RunoffApronMat", new Color(0.24f, 0.30f, 0.22f));
+            Material asphaltMat = CreateTiledAsphaltMaterial("AsphaltMat");
+            Material apronMat = CreateTiledTurfMaterial("RunoffApronMat");
             Material curbRedMat = CreateColoredMaterial("CurbRedMat", new Color(0.78f, 0.16f, 0.14f));
             Material curbWhiteMat = CreateColoredMaterial("CurbWhiteMat", new Color(0.90f, 0.90f, 0.90f));
             Material wallMat = CreateColoredMaterial("BarrierMat", new Color(0.55f, 0.57f, 0.60f));
             Material markerMat = CreateColoredMaterial("BrakeMarkerMat", new Color(0.95f, 0.72f, 0.12f));
+            Material gantryMat = CreateColoredMaterial("GantryMat", new Color(0.18f, 0.22f, 0.28f));
+            Material rampMat = CreateColoredMaterial("JumpRampMat", new Color(0.96f, 0.42f, 0.10f));
 
-            // Base outer runoff ground (600m x 700m, lower grip 0.65)
+            // Base outer runoff ground (1000m x 1000m, lower grip 0.65)
             GameObject runoff = CreateBox(
                 "RunoffGround",
                 trackRoot.transform,
                 new Vector3(0f, -0.25f, 0f),
-                new Vector3(520f, 0.5f, 680f),
+                new Vector3(1000f, 0.5f, 1000f),
                 Quaternion.identity,
                 apronMat,
                 withCollider: true);
             runoff.AddComponent<UnitySurfaceGripTag>().surfaceFrictionScale = 0.65f;
+            runoff.GetComponent<Renderer>().material.mainTextureScale = new Vector2(76f, 76f);
 
-            // High-grip asphalt oval/circuit loop: West straight (X=0), North sweeper, East back-straight (X=160), South hairpin
-            CreateAsphaltSegment("MainDragStraight_West", trackRoot.transform, new Vector3(0f, -0.22f, 0f), new Vector3(22f, 0.5f, 440f), 0f, asphaltMat);
-            CreateAsphaltSegment("BackStraight_East", trackRoot.transform, new Vector3(160f, -0.22f, 0f), new Vector3(22f, 0.5f, 440f), 0f, asphaltMat);
-            CreateAsphaltSegment("NorthHighSpeedSweeper", trackRoot.transform, new Vector3(80f, -0.22f, 230f), new Vector3(182f, 0.5f, 32f), 0f, asphaltMat);
-            CreateAsphaltSegment("NorthEntryDiagonal_W", trackRoot.transform, new Vector3(24f, -0.22f, 214f), new Vector3(52f, 0.5f, 24f), 32f, asphaltMat);
-            CreateAsphaltSegment("NorthExitDiagonal_E", trackRoot.transform, new Vector3(136f, -0.22f, 214f), new Vector3(52f, 0.5f, 24f), -32f, asphaltMat);
-            CreateAsphaltSegment("SouthTechnicalLink", trackRoot.transform, new Vector3(80f, -0.22f, -230f), new Vector3(182f, 0.5f, 28f), 0f, asphaltMat);
+            // 48-segment Circular Ring Circuit centered at (0, 0), Radius = 210m (clockwise from West (-210, 0) heading +Z)
+            const int segments = 48;
+            const float stepDeg = 360f / segments;
+            float roadChord = 2f * RingRadiusMeters * Mathf.Sin(0.5f * stepDeg * Mathf.Deg2Rad) + 3.0f;
+            float outerWallChord = 2f * OuterWallRadiusMeters * Mathf.Sin(0.5f * stepDeg * Mathf.Deg2Rad) + 2.0f;
+            float innerWallChord = 2f * InnerWallRadiusMeters * Mathf.Sin(0.5f * stepDeg * Mathf.Deg2Rad) + 2.0f;
+            float curbChord = 2f * 196.2f * Mathf.Sin(0.5f * stepDeg * Mathf.Deg2Rad) + 0.6f;
 
-            // Gentle elevation crest & descent on East back-straight for suspension travel & pitch weight-transfer testing
-            CreateBox("EastCrestRampUp", trackRoot.transform, new Vector3(160f, 0.35f, 45f), new Vector3(20f, 0.5f, 40f), Quaternion.Euler(-3.5f, 0f, 0f), asphaltMat, true);
-            CreateBox("EastCrestPlateau", trackRoot.transform, new Vector3(160f, 0.96f, 0f), new Vector3(20f, 1.8f, 52f), Quaternion.identity, asphaltMat, true);
-            CreateBox("EastCrestRampDown", trackRoot.transform, new Vector3(160f, 0.35f, -45f), new Vector3(20f, 0.5f, 40f), Quaternion.Euler(3.5f, 0f, 0f), asphaltMat, true);
-
-            // Apex rumble curbs along main straight braking zone & corner entries
-            for (int i = 0; i < 16; i++)
+            for (int i = 0; i < segments; i++)
             {
-                Material m = (i % 2 == 0) ? curbRedMat : curbWhiteMat;
-                GameObject curb = CreateBox(
-                    $"ApexCurb_{i}",
-                    trackRoot.transform,
-                    new Vector3(11.6f, 0.04f, 150f + i * 3.0f),
-                    new Vector3(1.4f, 0.08f, 3.0f),
-                    Quaternion.identity,
-                    m,
-                    withCollider: true);
+                float thetaDeg = i * stepDeg;
+                float rad = thetaDeg * Mathf.Deg2Rad;
+                float cos = Mathf.Cos(rad);
+                float sin = Mathf.Sin(rad);
+                Vector3 dirOut = new Vector3(-cos, 0f, sin); // radial outward vector (Wait: x=-R*cos, z=R*sin => outward = (-cos, 0, sin))
+
+                Vector3 roadPos = dirOut * RingRadiusMeters + new Vector3(0f, -0.22f, 0f);
+                CreateAsphaltSegment($"RingRoad_{i}", trackRoot.transform, roadPos, new Vector3(RingRoadWidthMeters, 0.5f, roadChord), thetaDeg, asphaltMat);
+
+                // Continuous outer safety barrier wall (R = 225m, 4.5m tall)
+                Vector3 outerPos = dirOut * OuterWallRadiusMeters + new Vector3(0f, 2.0f, 0f);
+                CreateBox($"OuterBarrier_{i}", trackRoot.transform, outerPos, new Vector3(1.5f, 4.5f, outerWallChord), Quaternion.Euler(0f, thetaDeg, 0f), wallMat, true);
+
+                // Inner safety barrier wall (R = 191.5m)
+                Vector3 innerPos = dirOut * InnerWallRadiusMeters + new Vector3(0f, 0.9f, 0f);
+                CreateBox($"InnerBarrier_{i}", trackRoot.transform, innerPos, new Vector3(1.4f, 2.0f, innerWallChord), Quaternion.Euler(0f, thetaDeg, 0f), wallMat, true);
+
+                // Inner rumble curbs
+                Material curbMat = (i % 2 == 0) ? curbRedMat : curbWhiteMat;
+                Vector3 curbPos = dirOut * 196.2f + new Vector3(0f, 0.04f, 0f);
+                GameObject curb = CreateBox($"InnerCurb_{i}", trackRoot.transform, curbPos, new Vector3(1.4f, 0.08f, curbChord), Quaternion.Euler(0f, thetaDeg, 0f), curbMat, true);
                 curb.AddComponent<UnitySurfaceGripTag>().surfaceFrictionScale = 0.88f;
+
+                // Optical-flow chevron markers along outer wall every 3rd segment
+                if (i % 3 == 0)
+                {
+                    Vector3 chevPos = dirOut * (OuterWallRadiusMeters - 1.0f) + new Vector3(0f, 1.35f, 0f);
+                    CreateBox($"OuterChevron_{i}", trackRoot.transform, chevPos, new Vector3(0.35f, 1.1f, 3.6f), Quaternion.Euler(0f, thetaDeg, 0f), markerMat, false);
+                }
             }
 
-            // Distance & braking markers every 50m along the 400m main straight
-            for (int z = -150; z <= 150; z += 50)
-            {
-                CreateBox($"MarkerL_{z}", trackRoot.transform, new Vector3(-12.5f, 1.1f, z), new Vector3(0.5f, 2.2f, 0.5f), Quaternion.identity, markerMat, false);
-                CreateBox($"MarkerR_{z}", trackRoot.transform, new Vector3(12.5f, 1.1f, z), new Vector3(0.5f, 2.2f, 0.5f), Quaternion.identity, markerMat, false);
-            }
+            // Start/Finish overhead gantry arch at theta = 0 deg (-210, 0)
+            CreateBox("StartGantry_PillarL", trackRoot.transform, new Vector3(-RingRadiusMeters - 13.5f, 3.0f, 0f), new Vector3(0.6f, 6.0f, 0.6f), Quaternion.identity, gantryMat, false);
+            CreateBox("StartGantry_PillarR", trackRoot.transform, new Vector3(-RingRadiusMeters + 13.5f, 3.0f, 0f), new Vector3(0.6f, 6.0f, 0.6f), Quaternion.identity, gantryMat, false);
+            CreateBox("StartGantry_Crossbeam", trackRoot.transform, new Vector3(-RingRadiusMeters, 5.8f, 0f), new Vector3(28.0f, 1.1f, 0.9f), Quaternion.identity, markerMat, false);
 
-            // Outer perimeter safety walls
-            CreateBox("PerimeterWall_West", trackRoot.transform, new Vector3(-90f, 0.9f, 0f), new Vector3(1.5f, 1.8f, 620f), Quaternion.identity, wallMat, true);
-            CreateBox("PerimeterWall_East", trackRoot.transform, new Vector3(250f, 0.9f, 0f), new Vector3(1.5f, 1.8f, 620f), Quaternion.identity, wallMat, true);
-            CreateBox("PerimeterWall_North", trackRoot.transform, new Vector3(80f, 0.9f, 310f), new Vector3(340f, 1.8f, 1.5f), Quaternion.identity, wallMat, true);
-            CreateBox("PerimeterWall_South", trackRoot.transform, new Vector3(80f, 0.9f, -310f), new Vector3(340f, 1.8f, 1.5f), Quaternion.identity, wallMat, true);
+            // Launch Jump Ramp at theta = 150 deg (angled 4 deg inward at R = 206m so tangent flight lands squarely back on the asphalt ring)
+            float rampRad = JumpRampAngleDeg * Mathf.Deg2Rad;
+            Vector3 rampRadial = new Vector3(-Mathf.Cos(rampRad), 0f, Mathf.Sin(rampRad));
+            float rampYawDeg = JumpRampAngleDeg + 4.0f;
+            float rampYawRad = rampYawDeg * Mathf.Deg2Rad;
+            Vector3 rampTangent = new Vector3(Mathf.Sin(rampYawRad), 0f, Mathf.Cos(rampYawRad));
+            const float rampLen = 14.0f;
+            const float rampPitchDeg = 4.8f;
+            float rampCenterY = rampLen * 0.5f * Mathf.Sin(rampPitchDeg * Mathf.Deg2Rad) - 0.27f;
+            Vector3 rampPos = rampRadial * (RingRadiusMeters - 4.0f) + new Vector3(0f, rampCenterY, 0f);
+            Quaternion rampRot = Quaternion.Euler(0f, rampYawDeg, 0f) * Quaternion.Euler(-rampPitchDeg, 0f, 0f);
+
+            GameObject jumpRamp = CreateBox("LaunchJumpRamp", trackRoot.transform, rampPos, new Vector3(20.0f, 0.5f, rampLen), rampRot, rampMat, true);
+            jumpRamp.AddComponent<UnitySurfaceGripTag>().surfaceFrictionScale = 1.0f;
+
+            // Twin beacon pylons marking the launch ramp lip (non-colliding)
+            Vector3 lipCenter = rampRadial * (RingRadiusMeters - 4.0f) + rampTangent * (rampLen * 0.45f) + new Vector3(0f, 2.2f, 0f);
+            Vector3 rampSide = Vector3.Cross(Vector3.up, rampTangent).normalized;
+            CreateBox("JumpBeacon_L", trackRoot.transform, lipCenter - rampSide * 10.8f, new Vector3(0.6f, 4.4f, 0.6f), Quaternion.Euler(0f, rampYawDeg, 0f), markerMat, false);
+            CreateBox("JumpBeacon_R", trackRoot.transform, lipCenter + rampSide * 10.8f, new Vector3(0.6f, 4.4f, 0.6f), Quaternion.Euler(0f, rampYawDeg, 0f), markerMat, false);
         }
 
         private static void CreateAsphaltSegment(
@@ -178,6 +267,9 @@ namespace Blacktop.Unity.Runtime
         {
             GameObject seg = CreateBox(name, parent, pos, size, Quaternion.Euler(0f, yawDeg, 0f), mat, withCollider: true);
             seg.AddComponent<UnitySurfaceGripTag>().surfaceFrictionScale = 1.0f;
+            float tilesAlongZ = Mathf.Max(1f, size.z / 18f);
+            float tilesAlongX = Mathf.Max(1f, size.x / 22f);
+            seg.GetComponent<Renderer>().material.mainTextureScale = new Vector2(tilesAlongX, tilesAlongZ);
         }
 
         private VehicleSimulationBridge BuildPrototypeVehicleRig()
@@ -187,8 +279,16 @@ namespace Blacktop.Unity.Runtime
 
             UnityWorldCollisionQueryAdapter worldAdapter = vehicleControllerObj.AddComponent<UnityWorldCollisionQueryAdapter>();
             VehicleSimulationBridge bridge = vehicleControllerObj.AddComponent<VehicleSimulationBridge>();
+            VehicleProceduralAudioController audioCtrl = vehicleControllerObj.AddComponent<VehicleProceduralAudioController>();
+            audioCtrl.bridge = bridge;
+            VehicleTrackVisualEffects vfx = vehicleControllerObj.AddComponent<VehicleTrackVisualEffects>();
+            vfx.bridge = bridge;
+            PrototypeTrackAutopilot autopilot = vehicleControllerObj.AddComponent<PrototypeTrackAutopilot>();
+            autopilot.bridge = bridge;
+            autopilot.autopilotEnabled = false;
             TelemetryDebugHudAndExporter hud = vehicleControllerObj.AddComponent<TelemetryDebugHudAndExporter>();
             hud.bridge = bridge;
+            hud.audioController = audioCtrl;
 
             Material bodyMat = CreateColoredMaterial("CoupeBodyMat", new Color(0.10f, 0.36f, 0.82f));
             Material cabinMat = CreateColoredMaterial("CoupeCabinMat", new Color(0.08f, 0.09f, 0.11f));
@@ -207,9 +307,17 @@ namespace Blacktop.Unity.Runtime
             CreateBox("FrontSplitter", chassisRoot.transform, new Vector3(0f, -0.16f, 2.18f), new Vector3(1.84f, 0.08f, 0.24f), Quaternion.identity, accentMat, false);
             CreateBox("RearSpoilerDeck", chassisRoot.transform, new Vector3(0f, 0.54f, -2.06f), new Vector3(1.68f, 0.06f, 0.30f), Quaternion.identity, accentMat, false);
             GameObject tailBar = CreateBox("TailBrakeLightBar", chassisRoot.transform, new Vector3(0f, 0.22f, -2.23f), new Vector3(1.56f, 0.10f, 0.05f), Quaternion.identity, brakeLightMat, false);
+            Material nosFlameMat = CreateColoredMaterial("NitrousFlameMat", new Color(0.15f, 0.85f, 1.0f));
+            GameObject nosFlameRoot = new GameObject("NitrousFlames");
+            nosFlameRoot.layer = IgnoreRaycastLayer;
+            nosFlameRoot.transform.SetParent(chassisRoot.transform, false);
+            CreateBox("NosFlame_L", nosFlameRoot.transform, new Vector3(-0.52f, -0.06f, -2.45f), new Vector3(0.14f, 0.14f, 0.52f), Quaternion.identity, nosFlameMat, false);
+            CreateBox("NosFlame_R", nosFlameRoot.transform, new Vector3(0.52f, -0.06f, -2.45f), new Vector3(0.14f, 0.14f, 0.52f), Quaternion.identity, nosFlameMat, false);
+            nosFlameRoot.SetActive(false);
 
             bridge.chassisVisualRoot = chassisRoot.transform;
             bridge.brakeLightRenderer = tailBar.GetComponent<Renderer>();
+            bridge.nitrousFlameVisualRoot = nosFlameRoot;
             bridge.wheelFrontLeft = BuildWheelVisual("Wheel_FL", vehicleControllerObj.transform, tireMat, rimMat);
             bridge.wheelFrontRight = BuildWheelVisual("Wheel_FR", vehicleControllerObj.transform, tireMat, rimMat);
             bridge.wheelRearLeft = BuildWheelVisual("Wheel_RL", vehicleControllerObj.transform, tireMat, rimMat);
@@ -248,6 +356,13 @@ namespace Blacktop.Unity.Runtime
                 camObj.tag = "MainCamera";
                 cam = camObj.AddComponent<Camera>();
             }
+
+            if (FindFirstObjectByType<AudioListener>() == null)
+                cam.gameObject.AddComponent<AudioListener>();
+
+            VehicleTrackVisualEffects vfx = bridge.GetComponent<VehicleTrackVisualEffects>();
+            if (vfx != null)
+                vfx.effectsCamera = cam;
 
             PrototypeChaseCamera chase = cam.GetComponent<PrototypeChaseCamera>();
             if (chase == null)
@@ -301,6 +416,71 @@ namespace Blacktop.Unity.Runtime
             if (shader == null)
                 shader = Shader.Find("Standard");
             Material mat = new Material(shader) { name = name, color = color };
+            return mat;
+        }
+
+        private static Material CreateTiledAsphaltMaterial(string name)
+        {
+            const int w = 256;
+            const int h = 256;
+            Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, true)
+            {
+                name = "AsphaltRoadTex",
+                wrapMode = TextureWrapMode.Repeat,
+                filterMode = FilterMode.Bilinear,
+                anisoLevel = 4
+            };
+            Color32[] px = new Color32[w * h];
+            for (int y = 0; y < h; y++)
+            {
+                bool dashOn = (y % 64) < 34;
+                for (int x = 0; x < w; x++)
+                {
+                    uint hash = (uint)(x * 73856093 ^ y * 19349663) & 0xFFu;
+                    byte grain = (byte)(42 + (hash % 18));
+                    Color32 c = new Color32(grain, (byte)(grain + 2), (byte)(grain + 5), 255);
+
+                    // Crisp white shoulder lines + dashed centerline for strong optical flow
+                    if ((x >= 10 && x <= 14) || (x >= w - 15 && x <= w - 11))
+                        c = new Color32(228, 232, 236, 255);
+                    else if (dashOn && x >= (w / 2 - 3) && x <= (w / 2 + 2))
+                        c = new Color32(235, 200, 65, 255);
+
+                    px[y * w + x] = c;
+                }
+            }
+            tex.SetPixels32(px);
+            tex.Apply(true, false);
+
+            Material mat = CreateColoredMaterial(name, Color.white);
+            mat.mainTexture = tex;
+            return mat;
+        }
+
+        private static Material CreateTiledTurfMaterial(string name)
+        {
+            const int s = 128;
+            Texture2D tex = new Texture2D(s, s, TextureFormat.RGBA32, true)
+            {
+                name = "RunoffTurfTex",
+                wrapMode = TextureWrapMode.Repeat,
+                filterMode = FilterMode.Bilinear
+            };
+            Color32[] px = new Color32[s * s];
+            for (int y = 0; y < s; y++)
+            {
+                for (int x = 0; x < s; x++)
+                {
+                    uint hash = (uint)(x * 83492791 ^ y * 297121507) & 0xFFu;
+                    byte g = (byte)(72 + (hash % 20));
+                    px[y * s + x] = new Color32((byte)(g - 18), g, (byte)(g - 24), 255);
+                }
+            }
+            tex.SetPixels32(px);
+            tex.Apply(true, false);
+
+            Material mat = CreateColoredMaterial(name, Color.white);
+            mat.mainTexture = tex;
             return mat;
         }
     }

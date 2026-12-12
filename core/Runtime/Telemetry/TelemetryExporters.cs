@@ -18,6 +18,10 @@ namespace Blacktop.Core.Telemetry
             sb.AppendLine("{");
             AppendStringProp(sb, "schemaVersion", bundle.SchemaVersion, 1, true);
             AppendStringProp(sb, "schemaNotice", "Prototype non-final observable telemetry bundle (PHYS-MODEL / AI-01 DEFERRED)", 1, true);
+            AppendStringProp(sb, "session_id", bundle.SessionId, 1, true);
+            AppendStringProp(sb, "run_id", bundle.RunId, 1, true);
+            AppendStringProp(sb, "mode", bundle.Mode, 1, true);
+            AppendStringProp(sb, "vehicle_preset", bundle.VehiclePreset, 1, true);
             AppendStringProp(sb, "vehicleId", bundle.VehicleId, 1, true);
             AppendStringProp(sb, "vehicleDisplayName", bundle.VehicleDisplayName, 1, true);
             AppendStringProp(sb, "finalPhysicsProfileId", bundle.FinalPhysicsProfileId, 1, true);
@@ -58,7 +62,17 @@ namespace Blacktop.Core.Telemetry
             AppendNumberProp(sb, "peakBrakeTempCelsius", sum.PeakBrakeTempCelsius, "F2", 2, true);
             AppendNumberProp(sb, "maxTireWearPercent", sum.MaxTireWearPercent, "F4", 2, true);
             AppendIntProp(sb, "rearWheelspinSampleCount", sum.RearWheelspinSampleCount, 2, true);
-            AppendIntProp(sb, "frontBrakeLockSampleCount", sum.FrontBrakeLockSampleCount, 2, false);
+            AppendIntProp(sb, "frontBrakeLockSampleCount", sum.FrontBrakeLockSampleCount, 2, true);
+            AppendIntProp(sb, "gearShiftCount", sum.GearShiftCount, 2, true);
+            AppendIntProp(sb, "maxGearReached", sum.MaxGearReached, 2, true);
+            AppendNumberProp(sb, "peakAbsYawRateDegPerSec", sum.PeakAbsYawRateDegPerSec, "F2", 2, true);
+            AppendNumberProp(sb, "peakTireSlipIntensity", sum.PeakTireSlipIntensity, "F3", 2, true);
+            AppendIntProp(sb, "highSlipSampleCount", sum.HighSlipSampleCount, 2, true);
+            AppendIntProp(sb, "rearBrakeLockSampleCount", sum.RearBrakeLockSampleCount, 2, true);
+            AppendIntProp(sb, "airborneSampleCount", sum.AirborneSampleCount, 2, true);
+            AppendIntProp(sb, "wallCollisionEventCount", sum.WallCollisionEventCount, 2, true);
+            AppendNumberProp(sb, "peakCollisionImpulseNewtonSec", sum.PeakCollisionImpulseNewtonSec, "F1", 2, true);
+            AppendNumberProp(sb, "finalStructuralDamagePercent", sum.FinalStructuralDamagePercent, "F2", 2, false);
             Indent(sb, 1).AppendLine("},");
 
             // Samples array
@@ -69,12 +83,14 @@ namespace Blacktop.Core.Telemetry
                 bool hasMore = i < bundle.Samples.Count - 1;
                 Indent(sb, 2).AppendLine("{");
                 AppendLongProp(sb, "tick", s.Tick, 3, true);
+                AppendLongProp(sb, "timestamp_ms", s.TimestampMs, 3, true);
                 AppendNumberProp(sb, "timeSeconds", s.TimeSeconds, "F4", 3, true);
                 AppendStringProp(sb, "activeProfileId", s.ActiveProfileId, 3, true);
                 AppendNumberProp(sb, "speedKph", s.SpeedKph, "F2", 3, true);
                 AppendNumberProp(sb, "longitudinalG", s.LongitudinalG, "F3", 3, true);
                 AppendNumberProp(sb, "lateralG", s.LateralG, "F3", 3, true);
                 AppendNumberProp(sb, "yawRateDegPerSec", s.YawRateDegPerSec, "F2", 3, true);
+                AppendNumberProp(sb, "slip_angle_deg", s.BodySlipAngleDeg, "F2", 3, true);
                 AppendNumberProp(sb, "pitchDeg", s.PitchDeg, "F2", 3, true);
                 AppendNumberProp(sb, "rollDeg", s.RollDeg, "F2", 3, true);
                 AppendNumberProp(sb, "headingYawDeg", s.HeadingYawDeg, "F2", 3, true);
@@ -82,6 +98,18 @@ namespace Blacktop.Core.Telemetry
                     .Append(FormatFinite(s.PositionMeters.X, "F3")).Append(", ")
                     .Append(FormatFinite(s.PositionMeters.Y, "F3")).Append(", ")
                     .Append(FormatFinite(s.PositionMeters.Z, "F3")).AppendLine("],");
+                Indent(sb, 3).Append("\"forward\": [")
+                    .Append(FormatFinite(s.ForwardVector.X, "F4")).Append(", ")
+                    .Append(FormatFinite(s.ForwardVector.Y, "F4")).Append(", ")
+                    .Append(FormatFinite(s.ForwardVector.Z, "F4")).AppendLine("],");
+                Indent(sb, 3).Append("\"velocity\": [")
+                    .Append(FormatFinite(s.VelocityMps.X, "F3")).Append(", ")
+                    .Append(FormatFinite(s.VelocityMps.Y, "F3")).Append(", ")
+                    .Append(FormatFinite(s.VelocityMps.Z, "F3")).AppendLine("],");
+                Indent(sb, 3).Append("\"angular_velocity\": [")
+                    .Append(FormatFinite(s.AngularVelocityRadPerSec.X, "F4")).Append(", ")
+                    .Append(FormatFinite(s.AngularVelocityRadPerSec.Y, "F4")).Append(", ")
+                    .Append(FormatFinite(s.AngularVelocityRadPerSec.Z, "F4")).AppendLine("],");
                 AppendNumberProp(sb, "engineRpm", s.EngineRpm, "F0", 3, true);
                 AppendIntProp(sb, "gear", s.Gear, 3, true);
                 AppendNumberProp(sb, "coolantTempCelsius", s.CoolantTempCelsius, "F2", 3, true);
@@ -91,6 +119,14 @@ namespace Blacktop.Core.Telemetry
                 AppendNumberProp(sb, "brakeInput", s.BrakeInput, "F3", 3, true);
                 AppendNumberProp(sb, "steerInput", s.SteerInput, "F3", 3, true);
                 AppendNumberProp(sb, "handbrakeInput", s.HandbrakeInput, "F3", 3, true);
+                AppendBoolProp(sb, "drift_active", s.DriftActive, 3, true);
+                AppendNumberProp(sb, "engineLoadNormalized", s.EngineLoadNormalized, "F3", 3, true);
+                AppendNumberProp(sb, "maxTireSlipIntensity", s.MaxTireSlipIntensity, "F3", 3, true);
+                AppendIntProp(sb, "shiftEventCounter", s.ShiftEventCounter, 3, true);
+                AppendBoolProp(sb, "airborne", s.Airborne, 3, true);
+                AppendNumberProp(sb, "collisionImpulseNewtonSec", s.CollisionImpulseNewtonSec, "F1", 3, true);
+                AppendBoolProp(sb, "collision_flag", s.CollisionFlag, 3, true);
+                AppendNumberProp(sb, "structuralDamageNormalized", s.StructuralDamageNormalized, "F4", 3, true);
 
                 Indent(sb, 3).AppendLine("\"wheels\": {");
                 AppendWheelObject(sb, "frontLeft", s.FrontLeft, 4, true);
@@ -116,7 +152,10 @@ namespace Blacktop.Core.Telemetry
             AppendNumberProp(sb, "surfaceTempCelsius", w.SurfaceTempCelsius, "F2", indent + 1, true);
             AppendNumberProp(sb, "wearPercent", w.WearPercent, "F4", indent + 1, true);
             AppendNumberProp(sb, "suspensionCompressionMm", w.SuspensionCompressionMm, "F2", indent + 1, true);
-            AppendNumberProp(sb, "brakeTempCelsius", w.BrakeTempCelsius, "F2", indent + 1, false);
+            AppendNumberProp(sb, "brakeTempCelsius", w.BrakeTempCelsius, "F2", indent + 1, true);
+            AppendNumberProp(sb, "tireSlipIntensity", w.TireSlipIntensity, "F3", indent + 1, true);
+            AppendBoolProp(sb, "wheelspin", w.IsWheelspin, indent + 1, true);
+            AppendBoolProp(sb, "locked", w.IsLocked, indent + 1, false);
             Indent(sb, indent).AppendLine(trailingComma ? "}," : "}");
         }
 
@@ -216,6 +255,7 @@ namespace Blacktop.Core.Telemetry
             sb.AppendLine("# Blacktop Syndicate — Observable Driving Telemetry Report");
             sb.AppendLine();
             sb.AppendFormat(inv, "- **Schema Version:** `{0}` *(Prototype / Non-Final — PHYS-MODEL DEFERRED)*\n", bundle.SchemaVersion);
+            sb.AppendFormat(inv, "- **Context:** session=`{0}`, run=`{1}`, mode=`{2}`, preset=`{3}`\n", bundle.SessionId, bundle.RunId, bundle.Mode, bundle.VehiclePreset);
             sb.AppendFormat(inv, "- **Vehicle:** {0} (`{1}`)\n", bundle.VehicleDisplayName, bundle.VehicleId);
             sb.AppendFormat(inv, "- **Final PhysicsProfile:** `{0}`\n", bundle.FinalPhysicsProfileId);
             sb.AppendFormat(inv, "- **Simulation Rate:** {0:F0} Hz (Sampled every {1} ticks)\n", bundle.FixedSimulationRateHz, bundle.SampleIntervalTicks);
@@ -252,6 +292,14 @@ namespace Blacktop.Core.Telemetry
             sb.AppendFormat(inv, "| Max Tire Wear | {0:F3}% |\n", sum.MaxTireWearPercent);
             sb.AppendFormat(inv, "| Rear Wheelspin Samples | {0} |\n", sum.RearWheelspinSampleCount);
             sb.AppendFormat(inv, "| Front Brake Lock Samples | {0} |\n", sum.FrontBrakeLockSampleCount);
+            sb.AppendFormat(inv, "| Gear Shifts / Max Gear | {0} / {1} |\n", sum.GearShiftCount, sum.MaxGearReached);
+            sb.AppendFormat(inv, "| Peak Abs Yaw Rate | {0:F1} °/s |\n", sum.PeakAbsYawRateDegPerSec);
+            sb.AppendFormat(inv, "| Peak Tire Slip Intensity | {0:F2} |\n", sum.PeakTireSlipIntensity);
+            sb.AppendFormat(inv, "| High Tire Slip Samples | {0} |\n", sum.HighSlipSampleCount);
+            sb.AppendFormat(inv, "| Rear Brake Lock Samples | {0} |\n", sum.RearBrakeLockSampleCount);
+            sb.AppendFormat(inv, "| Airborne Samples | {0} |\n", sum.AirborneSampleCount);
+            sb.AppendFormat(inv, "| Wall Collision Events / Peak Impulse | {0} / {1:F0} N·s |\n", sum.WallCollisionEventCount, sum.PeakCollisionImpulseNewtonSec);
+            sb.AppendFormat(inv, "| Final Structural Damage | {0:F2}% |\n", sum.FinalStructuralDamagePercent);
             sb.AppendLine();
 
             sb.AppendLine("## 3. Time-Series Telemetry Samples");

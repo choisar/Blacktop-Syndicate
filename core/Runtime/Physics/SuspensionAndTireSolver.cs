@@ -26,6 +26,7 @@ namespace Blacktop.Core.Physics
         public Vec3 ContactNormalWorld;
         public Vec3 WheelCenterWorld;
         public double SurfaceFrictionScale;
+        public double TireSlipIntensityNormalized; // 0..1 presentation metric (screech/smoke)
 
         public static WheelDynamicState CreateInitial(double ambientTempC = 28.0) =>
             new WheelDynamicState
@@ -112,12 +113,13 @@ namespace Blacktop.Core.Physics
                 else
                 {
                     wheels[i].IsGrounded = false;
-                    wheels[i].CompressionMeters = 0.0;
-                    wheels[i].CompressionVelocityMps = -wheels[i].PreviousCompressionMeters / fixedDt;
+                    // Smooth spring relaxation in flight (adapted from ArcadeCarPhysics MIT)
+                    wheels[i].CompressionMeters = System.Math.Max(0.0, wheels[i].PreviousCompressionMeters - 1.2 * fixedDt);
+                    wheels[i].CompressionVelocityMps = (wheels[i].CompressionMeters - wheels[i].PreviousCompressionMeters) / fixedDt;
                     wheels[i].NormalLoadNewton = 0.0;
                     wheels[i].ContactPointWorld = mountWorld + chassisDown * maxCastDist;
                     wheels[i].ContactNormalWorld = Vec3.Up;
-                    wheels[i].WheelCenterWorld = mountWorld + chassisDown * setup.SuspensionRestLengthMeters;
+                    wheels[i].WheelCenterWorld = mountWorld + chassisDown * (setup.SuspensionRestLengthMeters - wheels[i].CompressionMeters);
                     wheels[i].SurfaceFrictionScale = 1.0;
                     springDamperLoad[i] = 0.0;
                 }
@@ -179,7 +181,8 @@ namespace Blacktop.Core.Physics
             double throttleInput,
             double brakeOrHandbrakeInput,
             double steerInputNormalized,
-            double fixedDt)
+            double fixedDt,
+            in ArcadeHandlingTimers arcadeTimers = default)
         {
             Vec3 chassisForward = rb.Orientation.Forward;
 
@@ -201,6 +204,7 @@ namespace Blacktop.Core.Physics
                     w.LateralSlipAngleRadians = 0.0;
                     w.LongitudinalForceNewton = 0.0;
                     w.LateralForceNewton = 0.0;
+                    w.TireSlipIntensityNormalized = 0.0;
                     CoolTireInAir(ref w, profile, fixedDt);
                     continue;
                 }
@@ -253,7 +257,7 @@ namespace Blacktop.Core.Physics
 
                 // True kinematic combined-slip brush vector: wheelspin or lockup (|sx| >> 1) causally reduces lateral share (sy / sMag)
                 const double peakKappa = 0.13;
-                const double peakAlphaRad = 7.2 * MathUtil.Deg2Rad;
+                const double peakAlphaRad = 8.5 * MathUtil.Deg2Rad; // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
                 double retention = MathUtil.Clamp(profile.PostPeakGripRetention, 0.50, 0.98);
 
                 double sx = kappa / peakKappa;
@@ -274,6 +278,15 @@ namespace Blacktop.Core.Physics
                     fy = MathUtil.Lerp(strictCombinedFy, pureLatFy, spinLatRetention);
                 }
 
+                // Blend with ArcadeCarPhysics (MIT) velocity-cancellation lateral friction & drift decay when enabled by profile
+                if (profile.ArcadeLateralGripBlend > 0.0)
+                {
+                    double slipperyScale = ArcadeCarPhysicsPort.ComputeSlipperyLateralScale(in arcadeTimers, in profile, !isFront);
+                    double arcadeFy = ArcadeCarPhysicsPort.ComputeArcadeLateralForceNewton(vLat, rb.TotalMassKg, maxLatForce, slipperyScale, fixedDt);
+                    fy = MathUtil.Lerp(fy, arcadeFy, MathUtil.Clamp01(profile.ArcadeLateralGripBlend));
+                    fy = MathUtil.Clamp(fy, -maxLatForce, maxLatForce);
+                }
+
                 // Low-speed static hold damping to prevent stationary creep when parked/braking
                 double planarSpeed = System.Math.Sqrt(vLong * vLong + vLat * vLat);
                 if (planarSpeed < 0.75 && throttleInput < 0.02)
@@ -282,6 +295,16 @@ namespace Blacktop.Core.Physics
                     double holdGain = brakeOrHandbrakeInput > 0.05 ? 4800.0 : 1400.0;
                     fx = MathUtil.Lerp(fx, MathUtil.Clamp(-vLong * holdGain, -maxLongForce, maxLongForce), holdBlend);
                     fy = MathUtil.Lerp(fy, MathUtil.Clamp(-vLat * holdGain, -maxLatForce, maxLatForce), holdBlend);
+                }
+
+                // Presentation-only slip intensity [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                {
+                    double exLong = System.Math.Max(0.0, (System.Math.Abs(kappa) - 0.09) / 0.35);
+                    double exLat = System.Math.Max(0.0, (System.Math.Abs(alpha) * MathUtil.Rad2Deg - 4.5) / 14.0);
+                    double rawIntensity = 1.0 - (1.0 - MathUtil.Clamp01(exLong)) * (1.0 - MathUtil.Clamp01(exLat));
+                    rawIntensity = System.Math.Max(rawIntensity, System.Math.Sqrt(exLong * exLong + exLat * exLat) * 0.85);
+                    double speedGate = System.Math.Max(MathUtil.Clamp01(planarSpeed / 2.2), MathUtil.Clamp01(System.Math.Abs(rimSpeed) / 4.0));
+                    w.TireSlipIntensityNormalized = MathUtil.Clamp01(rawIntensity * speedGate);
                 }
 
                 // Rolling resistance
@@ -334,6 +357,9 @@ namespace Blacktop.Core.Physics
                         overRotation = actualYawRate - System.Math.Min(0.0, neutralDesiredYawRate);
 
                     double sideslipRad = System.Math.Atan2(localVel.X, localVel.Z);
+                    double deadzoneRad = profile.YawStabilityDeadzoneDeg * MathUtil.Deg2Rad;
+                    if (deadzoneRad > 0.0)
+                        sideslipRad = System.Math.Sign(sideslipRad) * System.Math.Max(0.0, System.Math.Abs(sideslipRad) - deadzoneRad);
                     double stabilizingYawTorque =
                         profile.YawStabilityAssistGain * (sideslipRad * 1.45 - overRotation * 0.90);
                     stabilizingYawTorque = MathUtil.Clamp(stabilizingYawTorque, -16500.0, 16500.0);

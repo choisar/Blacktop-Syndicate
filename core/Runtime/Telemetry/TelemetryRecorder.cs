@@ -14,6 +14,11 @@ namespace Blacktop.Core.Telemetry
         private readonly int _maxRetainedSamples;
         private readonly double _fixedSimulationRateHz;
 
+        private double _pendingPeakCollisionImpulse;
+        private double _maxCollisionImpulse;
+        private int _totalWallCollisionEvents;
+        private double _lastWallEventTime = -10.0;
+
         public int SampleCount => _samples.Count;
 
         public TelemetryRecorder(
@@ -34,7 +39,14 @@ namespace Blacktop.Core.Telemetry
             _samples = new List<ObservableTelemetrySample>(1024);
         }
 
-        public void Clear() => _samples.Clear();
+        public void Clear()
+        {
+            _samples.Clear();
+            _pendingPeakCollisionImpulse = 0.0;
+            _maxCollisionImpulse = 0.0;
+            _totalWallCollisionEvents = 0;
+            _lastWallEventTime = -10.0;
+        }
 
         public void ObserveStep(VehicleSimulation simulation)
         {
@@ -42,6 +54,18 @@ namespace Blacktop.Core.Telemetry
                 throw new ArgumentNullException(nameof(simulation));
 
             VehiclePhysicalState state = simulation.CurrentState;
+            if (state.LastCollisionImpulseNewtonSec > _pendingPeakCollisionImpulse)
+                _pendingPeakCollisionImpulse = state.LastCollisionImpulseNewtonSec;
+            if (state.LastCollisionImpulseNewtonSec > _maxCollisionImpulse)
+                _maxCollisionImpulse = state.LastCollisionImpulseNewtonSec;
+
+            if (state.LastCollisionImpulseNewtonSec > 1000.0 &&
+                (_totalWallCollisionEvents == 0 || state.ElapsedSeconds - _lastWallEventTime >= 0.35))
+            {
+                _totalWallCollisionEvents++;
+                _lastWallEventTime = state.ElapsedSeconds;
+            }
+
             if (state.Tick % _sampleIntervalTicks != 0)
                 return;
 
@@ -51,17 +75,28 @@ namespace Blacktop.Core.Telemetry
             _samples.Add(new ObservableTelemetrySample(
                 state,
                 simulation.LastInput,
-                simulation.ActiveProfile.ProfileId));
+                simulation.ActiveProfile.ProfileId,
+                _pendingPeakCollisionImpulse));
+            _pendingPeakCollisionImpulse = 0.0;
         }
 
-        public PlayerObservableTelemetryBundle BuildBundle(VehicleSimulation simulation)
+        public PlayerObservableTelemetryBundle BuildBundle(VehicleSimulation simulation) =>
+            BuildBundle(simulation, new TelemetrySessionContext());
+
+        public PlayerObservableTelemetryBundle BuildBundle(VehicleSimulation simulation, TelemetrySessionContext context)
         {
             if (simulation == null)
                 throw new ArgumentNullException(nameof(simulation));
 
             ObservableSetupSnapshot setupSnapshot = new ObservableSetupSnapshot(simulation.Spec, simulation.Setup);
             ObservableSummaryMetrics summary = ComputeSummary(_samples);
+            summary.WallCollisionEventCount = _totalWallCollisionEvents;
+            summary.PeakCollisionImpulseNewtonSec = _maxCollisionImpulse;
+            summary.FinalStructuralDamagePercent = simulation.CurrentState.CumulativeStructuralDamageNormalized * 100.0;
             List<ObservableTelemetrySample> copiedSamples = new List<ObservableTelemetrySample>(_samples);
+
+            TelemetrySessionContext ctx = context ?? new TelemetrySessionContext();
+            string preset = string.IsNullOrWhiteSpace(ctx.VehiclePreset) ? simulation.Spec.VehicleId : ctx.VehiclePreset;
 
             return new PlayerObservableTelemetryBundle(
                 vehicleId: simulation.Spec.VehicleId,
@@ -73,7 +108,11 @@ namespace Blacktop.Core.Telemetry
                 totalDistanceMeters: simulation.CurrentState.CumulativeDistanceMeters,
                 setup: setupSnapshot,
                 summary: summary,
-                samples: copiedSamples);
+                samples: copiedSamples,
+                sessionId: ctx.SessionId,
+                runId: ctx.RunId,
+                mode: ctx.Mode,
+                vehiclePreset: preset);
         }
 
         private static ObservableSummaryMetrics ComputeSummary(List<ObservableTelemetrySample> samples)
@@ -101,7 +140,20 @@ namespace Blacktop.Core.Telemetry
 
                 if (s.BrakeInput > 0.2 && (s.FrontLeft.LongitudinalSlipRatio < -0.22 || s.FrontRight.LongitudinalSlipRatio < -0.22))
                     m.FrontBrakeLockSampleCount++;
+
+                if (s.BrakeInput > 0.2 && (s.RearLeft.LongitudinalSlipRatio < -0.22 || s.RearRight.LongitudinalSlipRatio < -0.22))
+                    m.RearBrakeLockSampleCount++;
+
+                if (s.Gear > m.MaxGearReached) m.MaxGearReached = s.Gear;
+                double absYaw = System.Math.Abs(s.YawRateDegPerSec);
+                if (absYaw > m.PeakAbsYawRateDegPerSec) m.PeakAbsYawRateDegPerSec = absYaw;
+                if (s.MaxTireSlipIntensity > m.PeakTireSlipIntensity) m.PeakTireSlipIntensity = s.MaxTireSlipIntensity;
+                if (s.MaxTireSlipIntensity >= 0.45) m.HighSlipSampleCount++;
+                if (s.Airborne) m.AirborneSampleCount++;
             }
+
+            if (samples.Count > 1)
+                m.GearShiftCount = samples[samples.Count - 1].ShiftEventCounter - samples[0].ShiftEventCounter;
 
             return m;
         }

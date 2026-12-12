@@ -4,6 +4,26 @@ using Blacktop.Core.Physics;
 
 namespace Blacktop.Core.Telemetry
 {
+    public sealed class TelemetrySessionContext
+    {
+        public string SessionId { get; }
+        public string RunId { get; }
+        public string Mode { get; }
+        public string VehiclePreset { get; }
+
+        public TelemetrySessionContext(
+            string sessionId = "local-session",
+            string runId = "run-001",
+            string mode = "test_track",
+            string vehiclePreset = "")
+        {
+            SessionId = string.IsNullOrWhiteSpace(sessionId) ? "local-session" : sessionId;
+            RunId = string.IsNullOrWhiteSpace(runId) ? "run-001" : runId;
+            Mode = string.IsNullOrWhiteSpace(mode) ? "test_track" : mode;
+            VehiclePreset = vehiclePreset ?? string.Empty;
+        }
+    }
+
     public readonly struct ObservableWheelSample
     {
         public readonly bool Grounded;
@@ -14,6 +34,9 @@ namespace Blacktop.Core.Telemetry
         public readonly double WearPercent;
         public readonly double SuspensionCompressionMm;
         public readonly double BrakeTempCelsius;
+        public readonly double TireSlipIntensity;
+        public readonly bool IsWheelspin;
+        public readonly bool IsLocked;
 
         public ObservableWheelSample(in WheelDynamicState w)
         {
@@ -25,12 +48,16 @@ namespace Blacktop.Core.Telemetry
             WearPercent = w.WearNormalized * 100.0;
             SuspensionCompressionMm = w.CompressionMeters * 1000.0;
             BrakeTempCelsius = w.BrakeTemperatureCelsius;
+            TireSlipIntensity = w.TireSlipIntensityNormalized;
+            IsWheelspin = w.IsGrounded && w.LongitudinalSlipRatio > 0.22;
+            IsLocked = w.IsGrounded && w.LongitudinalSlipRatio < -0.22;
         }
     }
 
     public readonly struct ObservableTelemetrySample
     {
         public readonly long Tick;
+        public readonly long TimestampMs;
         public readonly double TimeSeconds;
         public readonly string ActiveProfileId;
         public readonly double SpeedKph;
@@ -41,6 +68,10 @@ namespace Blacktop.Core.Telemetry
         public readonly double RollDeg;
         public readonly double HeadingYawDeg;
         public readonly Vec3 PositionMeters;
+        public readonly Vec3 ForwardVector;
+        public readonly Vec3 VelocityMps;
+        public readonly Vec3 AngularVelocityRadPerSec;
+        public readonly double BodySlipAngleDeg;
         public readonly double EngineRpm;
         public readonly int Gear;
         public readonly double CoolantTempCelsius;
@@ -50,6 +81,14 @@ namespace Blacktop.Core.Telemetry
         public readonly double BrakeInput;
         public readonly double SteerInput;
         public readonly double HandbrakeInput;
+        public readonly bool DriftActive;
+        public readonly double EngineLoadNormalized;
+        public readonly double MaxTireSlipIntensity;
+        public readonly int ShiftEventCounter;
+        public readonly bool Airborne;
+        public readonly double CollisionImpulseNewtonSec;
+        public readonly bool CollisionFlag;
+        public readonly double StructuralDamageNormalized;
         public readonly ObservableWheelSample FrontLeft;
         public readonly ObservableWheelSample FrontRight;
         public readonly ObservableWheelSample RearLeft;
@@ -58,9 +97,11 @@ namespace Blacktop.Core.Telemetry
         public ObservableTelemetrySample(
             in VehiclePhysicalState state,
             in VehicleInputFrame input,
-            string activeProfileId)
+            string activeProfileId,
+            double peakCollisionImpulseWindow = -1.0)
         {
             Tick = state.Tick;
+            TimestampMs = (long)System.Math.Round(state.ElapsedSeconds * 1000.0);
             TimeSeconds = state.ElapsedSeconds;
             ActiveProfileId = activeProfileId;
             SpeedKph = state.SpeedKph;
@@ -71,6 +112,12 @@ namespace Blacktop.Core.Telemetry
             RollDeg = state.Orientation.RollDegrees;
             HeadingYawDeg = state.Orientation.YawDegrees;
             PositionMeters = state.Position;
+            ForwardVector = state.Orientation.Forward;
+            VelocityMps = state.LinearVelocity;
+            AngularVelocityRadPerSec = state.AngularVelocity;
+            BodySlipAngleDeg = state.ForwardSpeedMps > 1.0
+                ? System.Math.Atan2(state.LateralSpeedMps, state.ForwardSpeedMps) * MathUtil.Rad2Deg
+                : 0.0;
             EngineRpm = state.Powertrain.EngineRpm;
             Gear = state.Powertrain.CurrentGear;
             CoolantTempCelsius = state.Powertrain.CoolantTemperatureCelsius;
@@ -80,6 +127,16 @@ namespace Blacktop.Core.Telemetry
             BrakeInput = input.Brake;
             SteerInput = input.Steer;
             HandbrakeInput = input.Handbrake;
+            DriftActive = input.Handbrake > 0.1 || System.Math.Abs(BodySlipAngleDeg) >= 8.0;
+            EngineLoadNormalized = state.Powertrain.EngineLoadNormalized;
+            MaxTireSlipIntensity = state.MaxTireSlipIntensity;
+            ShiftEventCounter = state.Powertrain.ShiftEventCounter;
+            Airborne = state.IsAirborne;
+            CollisionImpulseNewtonSec = peakCollisionImpulseWindow >= 0.0
+                ? peakCollisionImpulseWindow
+                : state.LastCollisionImpulseNewtonSec;
+            CollisionFlag = CollisionImpulseNewtonSec > 1000.0;
+            StructuralDamageNormalized = state.CumulativeStructuralDamageNormalized;
             FrontLeft = new ObservableWheelSample(state.FrontLeft);
             FrontRight = new ObservableWheelSample(state.FrontRight);
             RearLeft = new ObservableWheelSample(state.RearLeft);
@@ -136,6 +193,16 @@ namespace Blacktop.Core.Telemetry
         public double MaxTireWearPercent { get; set; }
         public int RearWheelspinSampleCount { get; set; }
         public int FrontBrakeLockSampleCount { get; set; }
+        public int GearShiftCount { get; set; }
+        public int MaxGearReached { get; set; }
+        public double PeakAbsYawRateDegPerSec { get; set; }
+        public double PeakTireSlipIntensity { get; set; }
+        public int HighSlipSampleCount { get; set; }
+        public int RearBrakeLockSampleCount { get; set; }
+        public int AirborneSampleCount { get; set; }
+        public int WallCollisionEventCount { get; set; }
+        public double PeakCollisionImpulseNewtonSec { get; set; }
+        public double FinalStructuralDamagePercent { get; set; }
     }
 
     /// <summary>
@@ -148,6 +215,10 @@ namespace Blacktop.Core.Telemetry
         public const string PrototypeSchemaVersion = "0.1.0-mvp1-prototype-deferred";
 
         public string SchemaVersion { get; }
+        public string SessionId { get; }
+        public string RunId { get; }
+        public string Mode { get; }
+        public string VehiclePreset { get; }
         public string VehicleId { get; }
         public string VehicleDisplayName { get; }
         public string FinalPhysicsProfileId { get; }
@@ -169,9 +240,17 @@ namespace Blacktop.Core.Telemetry
             double totalDistanceMeters,
             ObservableSetupSnapshot setup,
             ObservableSummaryMetrics summary,
-            IReadOnlyList<ObservableTelemetrySample> samples)
+            IReadOnlyList<ObservableTelemetrySample> samples,
+            string sessionId = "local-session",
+            string runId = "run-001",
+            string mode = "test_track",
+            string vehiclePreset = "")
         {
             SchemaVersion = PrototypeSchemaVersion;
+            SessionId = string.IsNullOrWhiteSpace(sessionId) ? "local-session" : sessionId;
+            RunId = string.IsNullOrWhiteSpace(runId) ? "run-001" : runId;
+            Mode = string.IsNullOrWhiteSpace(mode) ? "test_track" : mode;
+            VehiclePreset = string.IsNullOrWhiteSpace(vehiclePreset) ? vehicleId : vehiclePreset;
             VehicleId = vehicleId;
             VehicleDisplayName = vehicleDisplayName;
             FinalPhysicsProfileId = finalPhysicsProfileId;

@@ -265,14 +265,14 @@ namespace Blacktop.Core.Physics
                 baseMassKg: 1420.0,
                 chassisHalfExtents: new Vec3(0.92, 0.56, 2.24),
                 localCenterOfMassOffset: new Vec3(0.0, -0.08, 0.04),
-                principalInertiaKgM2: new Vec3(2450.0, 2680.0, 620.0),
+                principalInertiaKgM2: new Vec3(2350.0, 2240.0, 600.0), // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
                 wheelbaseMeters: 2.66,
                 frontTrackWidthMeters: 1.54,
                 rearTrackWidthMeters: 1.56,
                 wheelMountHeightLocalY: -0.10,
                 wheelRadiusMeters: 0.335,
                 wheelRotationalInertiaKgM2: 1.35,
-                maxSteerAngleDegrees: 31.0,
+                maxSteerAngleDegrees: 34.0, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
                 frontalAreaTimesCd: 0.68,
                 frontDownforceAreaTimesCl: 0.32,
                 rearDownforceAreaTimesCl: 0.44,
@@ -281,13 +281,13 @@ namespace Blacktop.Core.Physics
                 engineInertiaKgM2: 0.24,
                 engineFrictionTorqueNmPerKRpm: 11.5,
                 torqueCurveRpmPoints: new[] { 900.0, 2000.0, 3200.0, 4600.0, 5800.0, 6800.0, 7400.0, 7800.0 },
-                torqueCurveNmValues: new[] { 210.0, 295.0, 430.0, 485.0, 470.0, 425.0, 360.0, 120.0 },
+                torqueCurveNmValues: new[] { 225.0, 325.0, 455.0, 510.0, 495.0, 450.0, 385.0, 130.0 }, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
                 nitrousBonusTorqueNm: 145.0,
                 nitrousCapacitySeconds: 10.0,
                 nitrousThermalPowerScale: 2.4,
-                maxTotalBrakeTorqueNm: 4600.0,
-                handbrakeRearTorqueNm: 2600.0,
-                baseTireFrictionMu: 1.22,
+                maxTotalBrakeTorqueNm: 6400.0, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                handbrakeRearTorqueNm: 3200.0, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                baseTireFrictionMu: 1.28, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
                 tireLoadSensitivity: 0.14,
                 nominalCornerLoadNewton: 3500.0);
 
@@ -299,8 +299,8 @@ namespace Blacktop.Core.Physics
                 rearDamperNSecPerM: 4000.0,
                 suspensionRestLengthMeters: 0.34,
                 suspensionMaxTravelMeters: 0.20,
-                frontAntiRollStiffnessNPerM: 14000.0,
-                rearAntiRollStiffnessNPerM: 12000.0,
+                frontAntiRollStiffnessNPerM: 14500.0, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                rearAntiRollStiffnessNPerM: 12500.0, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
                 frontCamberDegrees: -1.8,
                 rearCamberDegrees: -1.2,
                 brakeBiasFront: 0.62,
