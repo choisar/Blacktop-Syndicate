@@ -80,7 +80,11 @@ namespace Blacktop.Core.Physics
             // Optional Traction Control (TCS) only when both profile allows electronic assists and driver enables them
             if (profile.AllowElectronicAssists && input.RequestElectronicAssists && pt.CurrentGear > 0)
             {
-                double maxRearSlip = System.Math.Max(wheels[2].LongitudinalSlipRatio, wheels[3].LongitudinalSlipRatio);
+                double maxRearSlip = spec.IsRearAxleDriven
+                    ? System.Math.Max(wheels[2].LongitudinalSlipRatio, wheels[3].LongitudinalSlipRatio)
+                    : 0.0;
+                if (spec.IsFrontAxleDriven)
+                    maxRearSlip = System.Math.Max(maxRearSlip, System.Math.Max(wheels[0].LongitudinalSlipRatio, wheels[1].LongitudinalSlipRatio));
                 if (maxRearSlip > 0.18)
                 {
                     double cut = MathUtil.Clamp01((maxRearSlip - 0.18) * 3.5);
@@ -125,7 +129,13 @@ namespace Blacktop.Core.Physics
             pt.IsRevLimiterActive = pt.EngineRpm >= spec.RedlineRpm && throttle > 0.05;
 
             // Progressive launch clutch modulation: slips near ~2,800 rpm at launch and locks smoothly once rolling
+            // Driven-wheel average speed (RWD keeps the original rear-only expression bit-for-bit).
             double rearAvgWheelOmega = 0.5 * (wheels[2].AngularVelocityRadPerSec + wheels[3].AngularVelocityRadPerSec);
+            if (spec.Drivetrain != DrivetrainLayout.RearWheelDrive)
+            {
+                double frontAvgWheelOmega = 0.5 * (wheels[0].AngularVelocityRadPerSec + wheels[1].AngularVelocityRadPerSec);
+                rearAvgWheelOmega = MathUtil.Lerp(rearAvgWheelOmega, frontAvgWheelOmega, spec.FrontTorqueShare);
+            }
             double coupledWheelEngineRpm = System.Math.Abs(rearAvgWheelOmega * gearRatio) * (60.0 / (2.0 * System.Math.PI));
             const double launchTargetRpm = 2850.0;
 
@@ -154,8 +164,19 @@ namespace Blacktop.Core.Physics
             {
                 // Reflected engine rotational inertia on each RWD wheel: I_eff = I_wheel + 0.5 * clutch * I_engine * G^2
                 double reflectedPerRearWheel = 0.5 * pt.ClutchEngagement * spec.EngineInertiaKgM2 * absGearRatio * absGearRatio;
-                outEffectiveWheelInertiaKgM2[2] = spec.WheelRotationalInertiaKgM2 + reflectedPerRearWheel;
-                outEffectiveWheelInertiaKgM2[3] = spec.WheelRotationalInertiaKgM2 + reflectedPerRearWheel;
+                if (spec.Drivetrain == DrivetrainLayout.RearWheelDrive)
+                {
+                    outEffectiveWheelInertiaKgM2[2] = spec.WheelRotationalInertiaKgM2 + reflectedPerRearWheel;
+                    outEffectiveWheelInertiaKgM2[3] = spec.WheelRotationalInertiaKgM2 + reflectedPerRearWheel;
+                }
+                else
+                {
+                    double frontShare = spec.FrontTorqueShare;
+                    outEffectiveWheelInertiaKgM2[0] = spec.WheelRotationalInertiaKgM2 + reflectedPerRearWheel * frontShare;
+                    outEffectiveWheelInertiaKgM2[1] = spec.WheelRotationalInertiaKgM2 + reflectedPerRearWheel * frontShare;
+                    outEffectiveWheelInertiaKgM2[2] = spec.WheelRotationalInertiaKgM2 + reflectedPerRearWheel * (1.0 - frontShare);
+                    outEffectiveWheelInertiaKgM2[3] = spec.WheelRotationalInertiaKgM2 + reflectedPerRearWheel * (1.0 - frontShare);
+                }
 
                 double launchFloorRpm = MathUtil.Lerp(spec.IdleRpm, launchTargetRpm, effectiveThrottle * (1.0 - pt.ClutchEngagement * 0.65));
                 double signedCoupledRpm = rearAvgWheelOmega * gearRatio * (60.0 / (2.0 * System.Math.PI));
@@ -172,13 +193,25 @@ namespace Blacktop.Core.Physics
                     : pt.ClutchEngagement;
                 double totalAxleTorque = netEngineTorque * gearRatio * 0.92 * torqueTransferFactor;
 
-                // 1.5-way Limited-Slip Differential (LSD) opposing RearLeft vs RearRight wheel-speed difference
-                double omegaDiff = wheels[2].AngularVelocityRadPerSec - wheels[3].AngularVelocityRadPerSec;
-                double lsdMaxBiasTorque = System.Math.Abs(totalAxleTorque) * setup.LsdLockingCoefficient + 120.0 * setup.LsdLockingCoefficient;
-                double lsdTransfer = MathUtil.Clamp(omegaDiff * 85.0 * setup.LsdLockingCoefficient, -lsdMaxBiasTorque, lsdMaxBiasTorque);
+                if (spec.Drivetrain == DrivetrainLayout.RearWheelDrive)
+                {
+                    // 1.5-way Limited-Slip Differential (LSD) opposing RearLeft vs RearRight wheel-speed difference
+                    double omegaDiff = wheels[2].AngularVelocityRadPerSec - wheels[3].AngularVelocityRadPerSec;
+                    double lsdMaxBiasTorque = System.Math.Abs(totalAxleTorque) * setup.LsdLockingCoefficient + 120.0 * setup.LsdLockingCoefficient;
+                    double lsdTransfer = MathUtil.Clamp(omegaDiff * 85.0 * setup.LsdLockingCoefficient, -lsdMaxBiasTorque, lsdMaxBiasTorque);
 
-                outDriveTorqueNm[2] = 0.5 * totalAxleTorque - lsdTransfer;
-                outDriveTorqueNm[3] = 0.5 * totalAxleTorque + lsdTransfer;
+                    outDriveTorqueNm[2] = 0.5 * totalAxleTorque - lsdTransfer;
+                    outDriveTorqueNm[3] = 0.5 * totalAxleTorque + lsdTransfer;
+                }
+                else
+                {
+                    // FWD / AWD: static center split, then the same LSD model applied per driven axle.
+                    // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+                    double frontAxleTorque = totalAxleTorque * spec.FrontTorqueShare;
+                    double rearAxleTorque = totalAxleTorque - frontAxleTorque;
+                    DistributeAxleTorqueWithLsd(setup, frontAxleTorque, wheels[0], wheels[1], out outDriveTorqueNm[0], out outDriveTorqueNm[1]);
+                    DistributeAxleTorqueWithLsd(setup, rearAxleTorque, wheels[2], wheels[3], out outDriveTorqueNm[2], out outDriveTorqueNm[3]);
+                }
             }
 
             // Coolant thermal update (heat rises with RPM, throttle, and Nitrous; cools with forward airflow)
@@ -308,6 +341,24 @@ namespace Blacktop.Core.Physics
             pt.LastShiftDirection = newGear > pt.CurrentGear ? 1 : -1;
             pt.ShiftEventCounter++;
             pt.CurrentGear = newGear;
+        }
+
+        private static void DistributeAxleTorqueWithLsd(
+            in VehicleSetup setup,
+            double axleTorque,
+            in WheelDynamicState left,
+            in WheelDynamicState right,
+            out double leftTorqueNm,
+            out double rightTorqueNm)
+        {
+            double omegaDiff = left.AngularVelocityRadPerSec - right.AngularVelocityRadPerSec;
+            double lsdMaxBiasTorque = System.Math.Abs(axleTorque) * setup.LsdLockingCoefficient + 120.0 * setup.LsdLockingCoefficient;
+            double lsdTransfer = MathUtil.Clamp(omegaDiff * 85.0 * setup.LsdLockingCoefficient, -lsdMaxBiasTorque, lsdMaxBiasTorque);
+            if (System.Math.Abs(axleTorque) < 1e-9)
+                lsdTransfer = 0.0;
+
+            leftTorqueNm = 0.5 * axleTorque - lsdTransfer;
+            rightTorqueNm = 0.5 * axleTorque + lsdTransfer;
         }
 
         private static double GetTotalGearRatio(in VehicleSetup setup, int gear)

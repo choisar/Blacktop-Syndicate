@@ -7,7 +7,8 @@
 
 | 순번 | 로드맵 | 상태 | 커밋 | 테스트 | 비고 |
 |---|---|---|---|---|---|
-| R00 | — | ✅ | (이 커밋) | 102/102 | 명세·로그 작성 |
+| R00 | — | ✅ | `[R00]` | 102/102 | 명세·로그 작성 |
+| R01 | T3-3 | ✅ | `[R01]` | 112/112 (+10) | 차량 4종 + FWD/RWD/AWD 토크 배분 |
 
 ## 사용자 결정 대기
 
@@ -15,7 +16,7 @@
 
 ## Unity(PC)에서만 확인 가능한 항목
 
-(실행 중 추가)
+- **U-01 (R01):** `UnityPhysxVehicleController`가 아직 `StepExternalPowertrain(..., out totalRearDriveTorqueNm, ...)`의 **후륜 합계만** 사용함 → FWD/AWD 차량은 Unity에서 여전히 후륜구동으로 달림. 새 `VehicleSimulation.GetLastDriveTorqueNm(WheelIndex)`로 4륜 각각의 토크를 읽어 PhysX 휠에 적용하도록 바꿔야 함. 이어서 4종 절차적 외형 프리셋, 차량 전환 UI, Play Mode 4종 주행 확인.
 
 ## Task별 상세
 
@@ -23,3 +24,15 @@
 - 상태: ✅ 완료
 - 검증: 기준선 102/102 통과 확인.
 - 메모: 이 세션은 지정 브랜치 하나에만 push 가능 → task별 브랜치 대신 **task별 커밋**(`[R0x]` 접두) + 초안 PR 1개로 묶음.
+
+### R01 — 차량 로스터 4종 + 구동방식 (`T3-3` core)
+- 상태: ✅ 완료 · 테스트 112/112 (신규 10: `tests/VehicleRosterAndDrivetrainTests.cs`)
+- 변경:
+  - `VehicleSpec`에 `DrivetrainLayout`(RWD/FWD/AWD)·`FrontTorqueShare` **선택 인자** 추가. 기본값 RWD라 기존 `RS-30T` 경로는 연산 순서까지 그대로 (기존 102개 회귀 0).
+  - `PowertrainAndBrakeSolver`: FWD/AWD일 때 구동 휠 평균 속도·반사 관성·TCS 슬립 감시를 구동 액슬 기준으로, 토크는 정적 센터 배분 후 액슬별 동일 LSD 모델.
+  - `PrototypeVehicleCatalog`: `C-16` 저가 FWD 쿠페, `H-45` 중량 AWD(전륜 42%), `GT-50` RWD 트랙 GT 추가.
+  - `Domain/Garage/VehicleRosterCatalog`: 가격대(`Budget/Mid/Premium/Exotic`), 기준가·폐차가·수리비, 무사고 회복 배율(1.6/1.0/0.75/0.5), 가젯 적재 여유, 구매 레코드 생성. `ReliefGrant`는 Budget 회복 배율 사용.
+  - `VehicleSimulation.GetLastDriveTorqueNm(WheelIndex)` 조회 API (Unity 연동용, 기존 시그니처 불변).
+- 검증함: 4종 고유·3개 구동방식 모두 존재, FWD는 후륜 토크 0 / RWD는 전륜 토크 0 / AWD는 배분비 정확히 42%, 4종 모두 3초 직선 가속 결정론·횡 드리프트 < 1.5m, 차량별 보험료·자기부담 상한이 기준가 따라 증가, 같은 거리 무사고 회복량 저가 > 고가.
+- 검증 못 함: Unity 주행감(U-01). 참고로 클라우드 스모크에서 `C-16`은 3초에 약 10m/s, `GT-50`은 1단 휠스핀이 큼 → 실주행 튜닝은 T3-8 영역.
+- 결정 대기: 없음 (모든 수치 `[Prototype / Non-Final — PHYS-MODEL / WORLD-CONTENT / INS-FORMULA DEFERRED]`).

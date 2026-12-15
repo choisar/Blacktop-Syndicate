@@ -12,6 +12,16 @@ namespace Blacktop.Core.Physics
     }
 
     /// <summary>
+    /// Driven-axle layout used by <see cref="PowertrainAndBrakeSolver"/> to route engine torque (T3-3).
+    /// </summary>
+    public enum DrivetrainLayout
+    {
+        RearWheelDrive = 0,
+        FrontWheelDrive = 1,
+        AllWheelDrive = 2
+    }
+
+    /// <summary>
     /// Base physical vehicle specification (mass, dimensions, aero, torque curve, nitrous hardware).
     /// [Prototype / Non-Final — exact production vehicle equations remain DEFERRED under PHYS-MODEL]
     /// </summary>
@@ -54,6 +64,16 @@ namespace Blacktop.Core.Physics
         public double TireLoadSensitivity { get; }
         public double NominalCornerLoadNewton { get; }
 
+        // Drivetrain (T3-3). Defaults keep every pre-Phase-3 spec on the original RWD path.
+        public DrivetrainLayout Drivetrain { get; }
+
+        /// <summary>
+        /// Fraction of axle torque sent to the front axle. Always 0 for RWD and 1 for FWD;
+        /// for AWD it is the static center-differential split.
+        /// [Prototype / Non-Final — PHYS-MODEL DEFERRED]
+        /// </summary>
+        public double FrontTorqueShare { get; }
+
         public VehicleSpec(
             string vehicleId,
             string displayName,
@@ -84,7 +104,9 @@ namespace Blacktop.Core.Physics
             double handbrakeRearTorqueNm,
             double baseTireFrictionMu,
             double tireLoadSensitivity,
-            double nominalCornerLoadNewton)
+            double nominalCornerLoadNewton,
+            DrivetrainLayout drivetrain = DrivetrainLayout.RearWheelDrive,
+            double awdFrontTorqueShare = 0.40)
         {
             if (torqueCurveRpmPoints == null || torqueCurveNmValues == null ||
                 torqueCurveRpmPoints.Length < 2 || torqueCurveRpmPoints.Length != torqueCurveNmValues.Length)
@@ -122,7 +144,23 @@ namespace Blacktop.Core.Physics
             BaseTireFrictionMu = baseTireFrictionMu;
             TireLoadSensitivity = tireLoadSensitivity;
             NominalCornerLoadNewton = nominalCornerLoadNewton;
+            Drivetrain = drivetrain;
+            switch (drivetrain)
+            {
+                case DrivetrainLayout.FrontWheelDrive:
+                    FrontTorqueShare = 1.0;
+                    break;
+                case DrivetrainLayout.AllWheelDrive:
+                    FrontTorqueShare = MathUtil.Clamp(awdFrontTorqueShare, 0.05, 0.95);
+                    break;
+                default:
+                    FrontTorqueShare = 0.0;
+                    break;
+            }
         }
+
+        public bool IsFrontAxleDriven => FrontTorqueShare > 0.0;
+        public bool IsRearAxleDriven => FrontTorqueShare < 1.0;
 
         public double EvaluateEnginePeakTorqueNm(double rpm)
         {
@@ -253,7 +291,7 @@ namespace Blacktop.Core.Physics
     }
 
     /// <summary>
-    /// Prototype Phase 1 vehicle catalog (1 RWD turbo street/track coupe).
+    /// Prototype vehicle catalog: Phase 1 RWD turbo coupe plus the Phase 3 (T3-3) FWD / AWD / track GT roster.
     /// [Prototype / Non-Final — PHYS-MODEL DEFERRED]
     /// </summary>
     public static class PrototypeVehicleCatalog
@@ -290,6 +328,121 @@ namespace Blacktop.Core.Physics
                 baseTireFrictionMu: 1.28, // [Prototype / Non-Final — PHYS-MODEL DEFERRED]
                 tireLoadSensitivity: 0.14,
                 nominalCornerLoadNewton: 3500.0);
+
+        /// <summary>
+        /// T3-3 roster #1: low-cost compact FWD entry coupe (ReliefGrant-class / low-price recovery strategy).
+        /// [Prototype / Non-Final — PHYS-MODEL / WORLD-CONTENT DEFERRED]
+        /// </summary>
+        public static VehicleSpec CreateCompactFwdEntryCoupeSpec() =>
+            new VehicleSpec(
+                vehicleId: "proto_compact_fwd_16",
+                displayName: "Blacktop C-16 Compact FWD Coupe",
+                baseMassKg: 1080.0,
+                chassisHalfExtents: new Vec3(0.86, 0.54, 2.02),
+                localCenterOfMassOffset: new Vec3(0.0, -0.06, 0.22),
+                principalInertiaKgM2: new Vec3(1550.0, 1480.0, 420.0),
+                wheelbaseMeters: 2.48,
+                frontTrackWidthMeters: 1.46,
+                rearTrackWidthMeters: 1.44,
+                wheelMountHeightLocalY: -0.10,
+                wheelRadiusMeters: 0.305,
+                wheelRotationalInertiaKgM2: 1.05,
+                maxSteerAngleDegrees: 36.0,
+                frontalAreaTimesCd: 0.62,
+                frontDownforceAreaTimesCl: 0.10,
+                rearDownforceAreaTimesCl: 0.12,
+                idleRpm: 850.0,
+                redlineRpm: 6800.0,
+                engineInertiaKgM2: 0.16,
+                engineFrictionTorqueNmPerKRpm: 7.5,
+                torqueCurveRpmPoints: new[] { 850.0, 2000.0, 3200.0, 4400.0, 5600.0, 6400.0, 6800.0, 7200.0 },
+                torqueCurveNmValues: new[] { 105.0, 138.0, 152.0, 158.0, 150.0, 136.0, 118.0, 50.0 },
+                nitrousBonusTorqueNm: 60.0,
+                nitrousCapacitySeconds: 8.0,
+                nitrousThermalPowerScale: 2.2,
+                maxTotalBrakeTorqueNm: 4300.0,
+                handbrakeRearTorqueNm: 2200.0,
+                baseTireFrictionMu: 1.12,
+                tireLoadSensitivity: 0.12,
+                nominalCornerLoadNewton: 2650.0,
+                drivetrain: DrivetrainLayout.FrontWheelDrive);
+
+        /// <summary>
+        /// T3-3 roster #3: heavy AWD heist SUV/muscle (high inertia, favourable gadget payload).
+        /// [Prototype / Non-Final — PHYS-MODEL / WORLD-CONTENT DEFERRED]
+        /// </summary>
+        public static VehicleSpec CreateHeavyAwdHeistSuvSpec() =>
+            new VehicleSpec(
+                vehicleId: "proto_heavy_awd_45",
+                displayName: "Blacktop H-45 Heist AWD",
+                baseMassKg: 2150.0,
+                chassisHalfExtents: new Vec3(0.98, 0.78, 2.42),
+                localCenterOfMassOffset: new Vec3(0.0, 0.02, 0.06),
+                principalInertiaKgM2: new Vec3(4200.0, 4050.0, 1150.0),
+                wheelbaseMeters: 2.92,
+                frontTrackWidthMeters: 1.66,
+                rearTrackWidthMeters: 1.68,
+                wheelMountHeightLocalY: -0.16,
+                wheelRadiusMeters: 0.38,
+                wheelRotationalInertiaKgM2: 2.10,
+                maxSteerAngleDegrees: 32.0,
+                frontalAreaTimesCd: 1.02,
+                frontDownforceAreaTimesCl: 0.05,
+                rearDownforceAreaTimesCl: 0.08,
+                idleRpm: 750.0,
+                redlineRpm: 6200.0,
+                engineInertiaKgM2: 0.34,
+                engineFrictionTorqueNmPerKRpm: 14.0,
+                torqueCurveRpmPoints: new[] { 750.0, 1800.0, 2800.0, 3800.0, 4800.0, 5600.0, 6200.0, 6600.0 },
+                torqueCurveNmValues: new[] { 360.0, 520.0, 610.0, 640.0, 615.0, 560.0, 480.0, 160.0 },
+                nitrousBonusTorqueNm: 170.0,
+                nitrousCapacitySeconds: 10.0,
+                nitrousThermalPowerScale: 2.6,
+                maxTotalBrakeTorqueNm: 8800.0,
+                handbrakeRearTorqueNm: 3800.0,
+                baseTireFrictionMu: 1.18,
+                tireLoadSensitivity: 0.15,
+                nominalCornerLoadNewton: 5300.0,
+                drivetrain: DrivetrainLayout.AllWheelDrive,
+                awdFrontTorqueShare: 0.42);
+
+        /// <summary>
+        /// T3-3 roster #4: high-output RWD track GT (upper COMPETITIVE class).
+        /// [Prototype / Non-Final — PHYS-MODEL / WORLD-CONTENT DEFERRED]
+        /// </summary>
+        public static VehicleSpec CreateTrackGtRwdSpec() =>
+            new VehicleSpec(
+                vehicleId: "proto_track_gt_rwd_50",
+                displayName: "Blacktop GT-50 Track RWD",
+                baseMassKg: 1360.0,
+                chassisHalfExtents: new Vec3(0.97, 0.52, 2.30),
+                localCenterOfMassOffset: new Vec3(0.0, -0.12, -0.06),
+                principalInertiaKgM2: new Vec3(2250.0, 2150.0, 560.0),
+                wheelbaseMeters: 2.70,
+                frontTrackWidthMeters: 1.62,
+                rearTrackWidthMeters: 1.64,
+                wheelMountHeightLocalY: -0.10,
+                wheelRadiusMeters: 0.345,
+                wheelRotationalInertiaKgM2: 1.40,
+                maxSteerAngleDegrees: 32.0,
+                frontalAreaTimesCd: 0.66,
+                frontDownforceAreaTimesCl: 0.85,
+                rearDownforceAreaTimesCl: 1.15,
+                idleRpm: 1000.0,
+                redlineRpm: 8200.0,
+                engineInertiaKgM2: 0.20,
+                engineFrictionTorqueNmPerKRpm: 12.5,
+                torqueCurveRpmPoints: new[] { 1000.0, 2500.0, 3800.0, 5200.0, 6500.0, 7600.0, 8200.0, 8600.0 },
+                torqueCurveNmValues: new[] { 280.0, 420.0, 560.0, 610.0, 600.0, 545.0, 470.0, 160.0 },
+                nitrousBonusTorqueNm: 150.0,
+                nitrousCapacitySeconds: 9.0,
+                nitrousThermalPowerScale: 2.5,
+                maxTotalBrakeTorqueNm: 8000.0,
+                handbrakeRearTorqueNm: 3200.0,
+                baseTireFrictionMu: 1.40,
+                tireLoadSensitivity: 0.15,
+                nominalCornerLoadNewton: 3350.0,
+                drivetrain: DrivetrainLayout.RearWheelDrive);
 
         public static VehicleSetup CreateBaselineSetup() =>
             new VehicleSetup(

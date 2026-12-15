@@ -233,6 +233,12 @@ namespace Blacktop.Core.Physics
         public VehicleVisualSnapshot CurrentVisualSnapshot { get; private set; }
         public VehicleDamageSnapshot DamageSnapshot => CurrentState.Damage;
         public double TotalMassKg => _rigidBody.TotalMassKg;
+
+        /// <summary>
+        /// Engine drive torque routed to <paramref name="wheel"/> on the most recent powertrain step (T3-3 FWD/RWD/AWD).
+        /// External backends (Unity PhysX) can read all four wheels instead of the rear-only total.
+        /// </summary>
+        public double GetLastDriveTorqueNm(WheelIndex wheel) => _driveTorqueScratch[(int)wheel];
         public Vec3 WorldCenterOfMass => _rigidBody.WorldCenterOfMass;
 
         public VehicleSimulation(
