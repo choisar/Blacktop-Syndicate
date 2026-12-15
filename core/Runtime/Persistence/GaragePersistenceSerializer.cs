@@ -148,7 +148,24 @@ namespace Blacktop.Core.Persistence
             AppendJsonProp(sb, "officialPodiums", snapshot.RaceState.OfficialPodiums, 4, true);
             AppendJsonProp(sb, "illegalRacesCompleted", snapshot.RaceState.IllegalRacesCompleted, 4, true);
             AppendJsonProp(sb, "illegalWins", snapshot.RaceState.IllegalWins, 4, true);
-            AppendJsonProp(sb, "prototypeSafetyRating", snapshot.RaceState.PrototypeSafetyRating, 4, false, inv);
+            AppendJsonProp(sb, "prototypeSafetyRating", snapshot.RaceState.PrototypeSafetyRating, 4, true, inv);
+            // T4-10 (record only, RACE-RANK DEFERRED): raw finish history so results survive save/load. No ranking is derived.
+            sb.Append("    \"history\": [\n");
+            for (int i = 0; i < snapshot.RaceState.History.Count; i++)
+            {
+                RaceFinishRecord r = snapshot.RaceState.History[i];
+                sb.Append("      {\n");
+                AppendJsonProp(sb, "raceId", r.RaceId, 8, true);
+                AppendJsonProp(sb, "driverId", r.DriverId, 8, true);
+                AppendJsonProp(sb, "vehicleId", r.VehicleId, 8, true);
+                AppendJsonProp(sb, "position", r.Position, 8, true);
+                AppendJsonProp(sb, "elapsedSeconds", r.ElapsedSeconds, 8, true, inv);
+                AppendJsonProp(sb, "isOfficial", r.IsOfficial, 8, true);
+                AppendJsonProp(sb, "placementLocked", r.PlacementLocked, 8, true);
+                AppendJsonProp(sb, "pursuitContinuesPostFinish", r.PursuitContinuesPostFinish, 8, false);
+                sb.Append(i + 1 < snapshot.RaceState.History.Count ? "      },\n" : "      }\n");
+            }
+            sb.Append("    ]\n");
             sb.Append("  },\n");
 
             sb.Append("  \"activeWarnings\": [\n");
@@ -265,7 +282,8 @@ namespace Blacktop.Core.Persistence
                 officialPodiums: GetInt(raceObj, "officialPodiums"),
                 illegalRacesCompleted: GetInt(raceObj, "illegalRacesCompleted"),
                 illegalWins: GetInt(raceObj, "illegalWins"),
-                prototypeSafetyRating: GetDouble(raceObj, "prototypeSafetyRating"));
+                prototypeSafetyRating: GetDouble(raceObj, "prototypeSafetyRating"),
+                initialHistory: ReadRaceHistory(GetArr(raceObj, "history")));
 
             List<object?> warnArr = GetArr(root, "activeWarnings");
             List<MechanicalWarningRecord> warnings = new List<MechanicalWarningRecord>(warnArr.Count);
@@ -296,6 +314,26 @@ namespace Blacktop.Core.Persistence
             }
 
             return new GaragePersistenceSnapshot(garage, notoriety, risk, raceState, warnings, conditions);
+        }
+
+        private static List<RaceFinishRecord> ReadRaceHistory(List<object?> arr)
+        {
+            // Pre-T4-10 saves have no "history" array and load with an empty history.
+            List<RaceFinishRecord> history = new List<RaceFinishRecord>(arr.Count);
+            for (int i = 0; i < arr.Count; i++)
+            {
+                Dictionary<string, object?> ro = AsObj(arr[i]);
+                history.Add(new RaceFinishRecord(
+                    raceId: GetStr(ro, "raceId"),
+                    driverId: GetStr(ro, "driverId"),
+                    vehicleId: GetStr(ro, "vehicleId"),
+                    position: GetInt(ro, "position"),
+                    elapsedSeconds: GetDouble(ro, "elapsedSeconds"),
+                    isOfficial: GetBool(ro, "isOfficial"),
+                    placementLocked: GetBool(ro, "placementLocked"),
+                    pursuitContinuesPostFinish: GetBool(ro, "pursuitContinuesPostFinish")));
+            }
+            return history;
         }
 
         private static void AppendJsonProp(StringBuilder sb, string key, string value, int indent, bool comma)
