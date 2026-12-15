@@ -13,11 +13,13 @@
 | R03 | T3-10 | ✅ | `[R03]` | 126/126 (+5) | 진단 3계층 + 유료 AI 인터페이스 스텁 |
 | R04 | T3-1 | ✅ | `[R04]` | 132/132 (+6) | 4구역·노면 그립·프로파일 전환(히스테리시스) |
 | R05 | T3-2 | ✅ | `[R05]` | 138/138 (+6) | 시민 트래픽 풀 + NPC 가해 분류 수정 |
+| R06 | T3-5 | ✅ | `[R06]` | 146/146 (+8) | 악명 3단계 전술 + 스파이크 펑처·휠 탈락 |
 
 ## 사용자 결정 대기
 
 - **AI-BILLING (R03):** 유료 AI 가격·토큰 팩·LLM 공급자. 지금은 오프라인 스텁만 있고 과금 0. 결정 전까지 손대지 않음.
 - **WORLD-CONTENT (R04):** 프로토타입 맵은 400m 블록 4개 가정. 실제 맵 규모·구역 배치는 결정 필요(지금은 표기만).
+- **POLICE-EDGE (R06):** 악명 단계 경계(40/100), 단계별 대수·속도, 펑처 강도(0.6/회)·그립 손실(55%)은 전부 프로토타입 값. 확정 필요.
 
 ## Unity(PC)에서만 확인 가능한 항목
 
@@ -26,6 +28,7 @@
 - **U-03 (R03):** 개러지/결과 화면에 진단 3계층 메뉴 연결 (무료 NPC 진단, 크레딧 비교 보고서 구매, 유료 AI 버튼은 비활성 표시).
 - **U-04 (R04):** 4구역 씬/도로 타일 배치(현재 210m 원형 서킷은 서킷 블록 안), `WorldZoneTracker.Update` 결과로 `VehicleSimulation.SwitchPhysicsProfile` 호출, `UnitySurfaceGripTag`에 `SurfaceGripTable` 값 연결, 미니맵·웨이포인트, 기존 게임 모드 3종이 새 맵에서 동작하는지 Play Mode 확인.
 - **U-05 (R05):** `CivilianTrafficScheduler.Step` 이벤트로 경량 PhysX 시민 차량 6~10대 풀을 스폰/재배치(`ActorRole.CivilianNpc` 컨텍스트로 `VehicleCollisionFact` 발행), `AiVehicleDriverController`로 레인 추종, Play Mode에서 다수 충돌 후 보험위험도 0 표시 확인.
+- **U-06 (R06):** 차단벽·스파이크 스트립 프리팹 배치(`PoliceTacticsPlanner` 단계에 따라), `SpikeStripInstance.ResolveContacts` 호출, `UnityPhysxVehicleController` 타이어 마찰에 `GetWheelPunctureSeverity` 반영(현재 PhysX 측은 펑처를 모름), PIT 유닛에 `SelectPursuitLateralOffsetMeters` 적용, 휠 탈락 시각화 확인.
 
 ## Task별 상세
 
@@ -83,3 +86,13 @@
   - **동작 변경 1건 (리뷰 필요):** `PrototypeCollisionIntentEvaluator`가 이제 **가해자(source)** 가 시민/경찰이면 `CivilianNpcTraffic`, 하이스트 NPC면 `HeistNpcAction`으로 분류. 이전에는 시민 NPC가 플레이어를 향해 빠르게 들이받으면 대상 역할만 보고 `DeliberatePvpHarm`으로 분류될 수 있었음. INS-01("시민·하이스트 NPC 행동은 보험위험도를 직접 올리지 않음")에 맞춘 수정이며 임계값(ABUSE-DETECTION)은 건드리지 않음.
 - 검증함: 풀 1회 채움·대수 유지·ID 고유, 같은 시드 결정론, 맵 횡단 시 재활용 발생·모든 차량이 항상 260m 안, 레인 위 위치·속도 범위, 플레이어가 시민 NPC를 고의로 25회 들이받아도 위험도 0·무사고 거리 초기화, NPC 가해 3종 분류, 플레이어 간 고의 PvP는 그대로 `DeliberatePvpHarm`.
 - 검증 못 함: PhysX 시민 차량 스폰·주행, Play Mode `consoleErrors=0`(U-05).
+
+### R06 — 경찰 전술 & 스파이크 스트립 (`T3-5` core)
+- 상태: ✅ 완료 · 테스트 146/146 (신규 8: `tests/PoliceTacticsAndSpikeStripTests.cs`)
+- 변경:
+  - `core/Runtime/Domain/Police/PoliceTactics.cs` 신규: `PoliceTacticsPlanner` — `street_notoriety` 40/100 기준 3단계, 단계별 투입 상한 2/4/6대·추격 최고속 165/185/205 km/h·전술(1단계 추격만, 2단계 +차단벽·스파이크, 3단계 +PIT). 다중 표적은 최고 악명 기준 단계로 총 대수를 정하고 분배는 기존 `AllocatePoliceUnits`(POLICE-02) 그대로. PIT 유닛은 표적 후측면 ±1.3m 조준 오프셋.
+  - `SpikeStripInstance`: XZ 선분 스트립, 접지 휠 접점 판정, **한 번 지나갈 때 휠당 1회만** 펑처(틱 수 무관). Unity용으로 휠 상태 + 콜백을 받는 오버로드 포함.
+  - `VehicleDamageModel.ApplyWheelPuncture`: 해당 코너만 펑처 누적(그립 최대 55% 감소) + 구조 손상 가산 → 3회 통과 시 기존 0.85 임계로 휠 탈락. `VehicleSimulation.ApplyWheelPuncture`/`GetWheelPunctureSeverity` 추가. 펑처가 없으면 기존 연산 경로 불변.
+  - 모든 수치 `[Prototype / Non-Final — POLICE-EDGE DEFERRED]`.
+- 검증함: 단계 경계·단조 증가·상위 단계 전술이 하위의 상위집합, 다중 표적 배분 합계, PIT 오프셋, 전폭 스트립 통과 시 4륜 각 1회 펑처, 반폭 스트립은 왼쪽 두 바퀴만·해당 휠 그립 감소, 3회 펑처 시 해당 휠만 탈락·차체 손상 없음, 왼쪽 펑처 후 제동 시 횡 편차 발생.
+- 검증 못 함: 차단벽·스트립 프리팹, PIT AI 실주행, PhysX 휠 마찰에 펑처 반영(U-06).

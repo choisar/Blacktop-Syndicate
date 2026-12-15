@@ -366,6 +366,16 @@ namespace Blacktop.Core.Physics
             RefreshStateAndVisualSnapshot();
         }
 
+        /// <summary>Applies a tire puncture to one corner (spike strip, T3-5) and refreshes observable state.</summary>
+        public void ApplyWheelPuncture(WheelIndex wheel, double severity)
+        {
+            _damageModel.ApplyWheelPuncture(wheel, severity);
+            _cumulativeDamageNormalized = System.Math.Max(_cumulativeDamageNormalized, _damageModel.OverallDamageNormalized);
+            RefreshStateAndVisualSnapshot();
+        }
+
+        public double GetWheelPunctureSeverity(WheelIndex wheel) => _damageModel.GetPunctureSeverity(wheel);
+
         public void InjectStructuralDamage(double deltaNormalized)
         {
             _cumulativeDamageNormalized = MathUtil.Clamp01(_cumulativeDamageNormalized + deltaNormalized);
@@ -567,6 +577,14 @@ namespace Blacktop.Core.Physics
                 dmg.GetDetachedWheelsBitmask4(),
                 dmg.SteeringPullNormalized,
                 dmg.SteeringAuthorityMultiplier);
+
+            // Tire deflation from punctures (T3-5 spike strips). No-op unless a puncture was applied.
+            for (int i = 0; i < 4; i++)
+            {
+                double punctureGrip = _damageModel.GetPunctureGripMultiplier((WheelIndex)i);
+                if (punctureGrip < 1.0)
+                    _wheels[i].SurfaceFrictionScale *= punctureGrip;
+            }
 
             // 3. Powertrain (engine torque curve, clutch, gearbox, LSD, Nitrous, coolant) & friction brakes
             PowertrainAndBrakeSolver.StepPowertrainAndBrakes(
