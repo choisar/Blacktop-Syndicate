@@ -228,13 +228,13 @@
 - **완료 조건(DoD):**
   - `dotnet test` 신규 테스트 포함 100% 통과(경고 0, 스킵 0) 및 Play Mode 통합 스크립트 `PASS`
 
-#### [ ] `T2-12`: 최종 3단계 하드 게이트 · `HANDOFF.md` 갱신 · `main` 병합 및 `PRODUCTION-ENGINE` 결정 자료
+#### [x] `T2-12`: 최종 3단계 하드 게이트 · `HANDOFF.md` 갱신 · `main` 병합 및 `PRODUCTION-ENGINE` 결정 자료
 - **소유 영역:** `docs/HANDOFF.md`, 브랜치 관리 (`phase2/integration` → `main`)
 - **연관 규약 / DEFERRED:** `PRODUCTION-ENGINE` (`DEFERRED` — 최종 결정은 사용자 승인 후)
 - **구현 항목:**
   - [x] `T2-13` ~ `T2-18` 완료 후 `powershell -ExecutionPolicy Bypass -File scripts/run_eval.ps1 -Label phase2b-game-complete -Recompile -PlayModeSmoke -CaptureGameView` 통과 및 캡처 이미지 육안 검수
   - [x] `docs/HANDOFF.md` 갱신 및 `PRODUCTION-ENGINE` (Unity 6 유지 vs Unreal Engine 5 C++ 이식) 평가 요약 정리 (Phase 2B 최종 수치 반영 완료)
-  - [ ] 사용자 최종 확인 후 `phase2/integration`을 `main`으로 병합 (`main` `bb97fd0`은 사용자 승인 대기 중)
+  - [x] 사용자 최종 확인 후 `phase2/integration`을 `main`으로 병합 (`b306b1e`)
 - **완료 조건(DoD):**
   - `run_eval.ps1` 3단계 모두 `PASS`, `consoleErrors=0`, 워킹 트리 클린 상태 확인
 
