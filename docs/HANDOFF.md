@@ -16,7 +16,7 @@
 - 순수 C#(`.NET Standard 2.1`, `"noEngineReferences": true`) 6-DOF 차량 물리, `DriverInputConditioner`, `ArcadeCarPhysicsPort`(MIT 포팅), 2-프로파일(`COMPETITIVE` vs `STREET_ACTION`), 4개 그룹 관측 텔레메트리(`PlayerObservableTelemetryBundle`) + 3축 세팅 인과성 검증.
 - Unity 6 프로시저럴 오디오(`VehicleProceduralAudioController`), 풀링 스키드마크·연기(`VehicleTrackVisualEffects`), 계기판·`F2` 세팅·`F9` 내보내기(`TelemetryDebugHudAndExporter`), 원형 점프 서킷(`PrototypeTrackBootstrap`) & 오토파일럿(`F3`).
 
-### 1.2 MVP Phase 2 완료 (`phase2/integration`)
+### 1.2 MVP Phase 2A 완료 (`phase2/integration` @ `8464e10`)
 1. **순수 C# 코어 모듈 (`core/`):**
    - `Events/`: `FactEvents.cs`, `PreImpactKinematicsRecorder.cs`, `FactEventBus` (`ARCH-01`)
    - `Gadgets/`: `MountedGadgetSpec.cs`, `GadgetLoadoutComposer.cs`, `HarpoonTetherForceSource.cs`, `WinchPullForceSource.cs`, `VehicleToVehicleTetherSource.cs`, `TacticalGadgetEffects.cs` (EMP/연막/강화 범퍼) (`PHYS-01`)
@@ -37,11 +37,29 @@
    - `Phase2DomainSessionController.cs` & `Phase2HudOverlay.cs`: `[F4]` NPC 엔지니어, `[F5]` 경찰/하이스트·레이스/보험/차고·영속화/Fact Log, `[F6]` 가젯 패널 및 1280×720 HUD 레이아웃 정렬.
    - `VehicleProceduralAudioController.cs`: 작살 장력/스냅음, 윈치 모터음, 경찰 사이렌, 계통 경고음 프로시저럴 합성 추가.
 
+### 1.3 MVP Phase 2B 완료 (`phase2/integration` — RVP 파괴 모델 & 플레이어블 게임 루프)
+1. **`JustInvoke/Randomation-Vehicle-Physics` (MIT) 영감 부위별 파손 · 메시 변형 · 탈락 파츠 · 오디오:**
+   - `core/Runtime/Physics/VehicleDamageModel.cs`: 6구역(`Front`, `Rear`, `Left`, `Right`, `Roof`, `Underbody`) 차체 손상 + 엔진/조향/냉각/4륜 개별 손상 + 9종 탈락 파츠(`FrontBumper`, `Hood`, `RearSpoiler`, `LeftDoor`, `RightDoor`, `WheelFL/FR/RL/RR`) 상태(`VehicleDamageSnapshot`)를 추적하고, `VehicleSimulation.cs` · `RigidBody6Dof.cs` · `PowertrainAndBrakeSolver.cs` · `SuspensionAndTireSolver.cs`와 연동해 구동력/조향 저하, 휠 상실 편측 그립 손실, `IsWrecked` 전손 판정 시 구동 정지 및 `VehicleDestroyedFact` 단방향 발행을 수행.
+   - `unity/Assets/Scripts/Runtime/VehicleDamageVisualController.cs`: 프레젠테이션 전용 비주얼 컨트롤러. 충돌 지점/법선/임펄스 기반 방사형 버텍스 찌그러짐(Crumple Deformation), 분리 파츠·휠 낙하 데브리(시각 전용 `IgnoreRaycastLayer = 2`), `ParticleSystem` 없이 풀링 빌보드 쿼드(64 슬롯)로 후드 연기 및 전손 화염 연출, 개러지 수리/리셋 시 원본 메시·파츠 복구(플레이어 + AI 차량 공용).
+   - `unity/Assets/Scripts/Runtime/VehicleProceduralAudioController.cs`: 엔진 손상 부조/스퍼터링(`EngineDamage`), 파츠 탈락·금속 찌그러짐 크런치 사운드(`PartDetachmentEventCounter`), 전손 시 연소 정지(`IsWrecked`) 합성 추가.
+2. **소규모 플레이어블 게임 루프 (`GameSessionFlowController` + `GameModeSessionState`):**
+   - `core/Runtime/Domain/GameFlow/GameModeSessionState.cs` (`PlayableGameMode`, `GameFlowPhase`, `RunOutcomeKind`, `GameRunResultSummary`, `CircuitLapTracker`, `GameModeSessionEvaluator`) & `unity/Assets/Scripts/Runtime/GameSessionFlowController.cs`: `GarageHub -> Countdown (3-2-1-GO!) -> ActiveRun -> ResultScreen` 4단계 상태 머신 구현(활성 주행 시 개발자 텔레메트리 `[F1]`/`[F4]~[F6]` 기본 접힘 분리).
+   - **명확한 승패가 있는 3종 게임 모드 + 파산 대여차 PvE:**
+     - **Armored Convoy Heist (`ArmoredConvoyHeist`):** 호송 트럭 정지/파괴 후 경찰 제압 반경 이탈 시 `MissionSuccess`, 시간 초과/전손/체포 시 실패.
+     - **Official / Illegal 2-Lap Circuit Race (`OfficialCircuitRace` / `IllegalStreetRace`):** 8개 3D 체크포인트 게이트 기반 `CircuitLapTracker` 2랩 경쟁 vs AI 라이벌 3대 + 실시간 순위 표시(공식 레이스 실차 검차 필수, 불법 레이스 결승 후 추격 지속).
+     - **Pursuit Escape (`PursuitEscape`):** AI 경찰 추격 포위를 피해 시야 이탈 + 수색 타이머 완주 시 `Escaped`, 제압 반경 내 전손/정지 시 `Busted`(체포·벌금·압류).
+     - **파산 무료 대여차 PvE (`BankruptcyLoanerPve`):** 운행 가능 보유 차량 0대일 때 무료 스톡 대여차 1랩 완주 시 `ReliefGrant` 지급.
+   - `Phase2HudOverlay.cs` 부위별 미니 데미지 다이어그램, `Phase2WorldEntitiesController.cs` 3D 체크포인트 게이트/목표 마커, `EnterResultScreen()` 시 `SaveGarageSnapshot()`(`garage_save.json`) 개러지 상태 자동 영속 반영.
+3. **최종 검증 결과 (`phase2/integration`):**
+   - **헤드리스 `.NET` Release (`/warnaserror`, 경고 0) + xUnit:** **`102/102` PASS (`0 failed`, `0 skipped`)** (`VehicleDamageModelTests.cs` 8 tests, `GameModeWinLoseFlowTests.cs` 7 tests 등 Phase 2B 신규 테스트 포함).
+   - **Unity CLI (`com.unity.pipeline`) & `scripts/run_eval.ps1` (`phase2b-game-complete` / `phase2b-recheck`):** Stage 1 정적 가드레일 **PASS**, Stage 2 `.NET` **`102/102` PASS**, Stage 3 재컴파일 & Play Mode 스모크 **`compilationFailed=false`, `consoleErrors=0`**.
+   - **남은 작업:** 사용자 최종 확인 후 `phase2/integration` → `main` (`bb97fd0`) 병합.
+
 ---
 
 ## 2. `PRODUCTION-ENGINE` 평가 요약 (`DEFERRED`)
 
-- **현재 아키텍처 이식성 검증:** `core/` 전체(물리 6-DOF, V2V 월드, 가젯, AI, 경찰·보험·차고·레이스·하이스트 도메인, 영속화)가 `.NET Standard 2.1` + `"noEngineReferences": true`를 100% 유지하며 Unity 없이 `dotnet test`에서 **83/83** 독립 검증됨.
+- **현재 아키텍처 이식성 검증:** `core/` 전체(물리 6-DOF, `VehicleDamageModel`, V2V 월드, 가젯, AI, 경찰·보험·차고·레이스·하이스트·게임 플로우 도메인, 영속화)가 `.NET Standard 2.1` + `"noEngineReferences": true`를 100% 유지하며 Unity 없이 `dotnet test`에서 **102/102** 독립 검증됨.
 - **옵션 A — Unity 6 유지:** 현재 어댑터(`UnityWorldCollisionQueryAdapter`, `VehicleSimulationBridge`, `Phase2WorldEntitiesController`)와 URP 씬·오디오·HUD가 이미 동작하므로 콘텐츠/멀티플레이어(Netcode/Dedicated Server) 확장이 가장 빠름.
 - **옵션 B — Unreal Engine 5 C++ 이식:** `core/`가 `UnityEngine`에 의존하지 않으므로 도메인/물리 수학을 UE5 C++(또는 `.NET` 서버 권한 코어 + UE5 클라이언트)로 이전하는 비용이 낮게 격리되어 있음.
 - **권고:** MVP Phase 2 검증이 완료된 현 시점에서는 **멀티플레이어 프로토타이핑(`NETWORK`) 전까지 Unity 6 유지**가 가장 효율적이며, 최종 결정은 사용자 승인에 따름(`PRODUCTION-ENGINE` = `DEFERRED`).

@@ -6,10 +6,13 @@
 - 사람용 기획서 (v1.4): [`docs/GDD_human_ko.md`](./GDD_human_ko.md)
 - 세션 핸드오프: [`docs/HANDOFF.md`](./HANDOFF.md)
 
-**현재 검증 기준선 (`phase2/integration` — Phase 2 구현 완료):**
+**현재 검증 기준선 (`phase2/integration` — Phase 2A + Phase 2B 구현 완료):**
 - Stage 1 정적 아키텍처 가드레일: **PASS** (`noEngineReferences: true`, `core/` 내 `UnityEngine` 참조 0건, `Physics/` 내 `ProfileId` 분기 0건)
-- Stage 2 헤드리스 `.NET` Release 빌드 + xUnit: **PASS (`83/83 passed`, `0 failed`)**
-- Stage 3 Unity CLI (`com.unity.pipeline`) 재컴파일 & Play Mode E2E 검증: **PASS (`compilationFailed=False`, `consoleErrors=0`)**
+- Stage 2 헤드리스 `.NET` Release 빌드 + xUnit: **PASS (`102/102 passed`, `0 failed`, `0 skipped`, warnings 0)**
+- Stage 3 Unity CLI (`com.unity.pipeline`) 재컴파일 & Play Mode E2E 검증: **PASS (`compilationFailed=False`, `consoleErrors=0`, `playModeSmoke=true`)**
+
+> **사용자 피드백 반영 요약 (Phase 2B 추가 배경):**  
+> Phase 2A(`8464e10`)까지는 코어 도메인·가젯·AI 차량·디버그 패널 기반만 갖춰진 상태였으나, 실제 플레이어가 **시작 → 플레이 → 승리/패배 판정 → 결과 화면 → 보상/파손 정산 → 개러지/재도전**으로 완주하는 **작은 게임 루프**와 **`JustInvoke/Randomation-Vehicle-Physics` (MIT License)** 수준의 **차량 부위별 파손·메시 변형·파츠 탈락·전손 시스템**이 필요했다. 아래 **Track E(`T2-13`~`T2-14`)**와 **Track F(`T2-15`~`T2-18`)** 구현 및 검증이 완료되어 MVP Phase 2가 완성되었다.
 
 ---
 
@@ -140,9 +143,83 @@
 
 ---
 
+### Track E — 차량 부위별 파손 · 메시 변형 · 파츠 탈락 · 전손 시스템 (`JustInvoke/Randomation-Vehicle-Physics` MIT 참조)
+
+> **라이선스 및 아키텍처 원칙 (`ARCH-01`):** `JustInvoke/Randomation-Vehicle-Physics` (RVP, Justin Couch, **MIT License**)의 메시 변형·파츠 탈락·파손 감쇠 구조를 참조하되, 순수 C# 부위별 손상 상태·구동계 저하·전손(`IsWrecked`) 판정은 `core/`가 소유하고, 3D 메시 버텍스 찌그러짐·탈락 파츠 낙하·연기/화염 연출은 `unity/`가 담당한다.
+
+#### [x] `T2-13`: 순수 C# 부위별 차량 손상 · 구동 저하 · 파츠 탈락 모델 (`VehicleDamageModel`)
+- **소유 영역:** `core/Runtime/Physics/` (`VehicleDamageModel.cs`, `VehicleSimulation.cs`, `RigidBody6Dof.cs`, `PowertrainAndBrakeSolver.cs`) + `core/Runtime/Events/`
+- **연관 규약 / DEFERRED:** `ARCH-01`, `PHYS-01`, `POLICE-01`, `VEHICLE-01` / `PHYS-MODEL` (`[Prototype / Non-Final — PHYS-MODEL DEFERRED]`)
+- **구현 항목:**
+  - **6구역 차체 손상 + 계통 손상 모델:** 전면(Front), 후면(Rear), 좌측(Left), 우측(Right), 지붕(Roof), 하부(Underbody) 내구도 및 엔진/조향/냉각/4륜 개별 손상 상태 추적 (벽 충돌·V2V 충돌·전복 충격 방향과 임펄스에 따라 해당 구역 집중 손상)
+  - **물리적 인과 저하:** 엔진 손상 시 최대 토크 감소·과열 가속, 조향/전륜 축 손상 시 좌우 쏠림(Steering Pull) 및 최대 조향각 감소, 특정 휠 파손/탈락 시 해당 코너 서스펜션/그립 상실(3륜 파행 주행 가능)
+  - **탈락 파츠 상태 플래그:** 앞범퍼, 후드, 리어 스포일러, 좌/우 도어, 4개 휠의 `Attached / Detached` 상태 및 탈락 임계치 관리
+  - **전손(`IsWrecked`) & `Fact Event` 자동 발행:** 핵심 구역 또는 종합 내구도 `100%` 파손 시 전손 판정(`IsWrecked = true`) → 엔진/구동 완전 정지(이동 불가) 및 단방향 `VehicleDestroyedFact` 자동 발행 (`POLICE-01` 제압 반경 내 체포 우선 / `VEHICLE-01` 견인·병원 연동)
+- **완료 조건(DoD):**
+  - 정면·측면·후면 충돌 방향별 구역 손상 누적, 휠 탈락 시 편측 그립 상실, 전손 시 구동 차단 및 `VehicleDestroyedFact` 자동 발행이 xUnit으로 검증됨
+
+#### [x] `T2-14`: RVP(MIT) 스타일 Unity 3D 메시 변형 · 탈락 파츠 연출 · 파손 비주얼/오디오
+- **소유 영역:** `unity/Assets/Scripts/Runtime/` (`VehicleDamageVisualController.cs`, `VehicleProceduralAudioController.cs`, `PrototypeTrackBootstrap.cs`)
+- **연관 규약 / DEFERRED:** `ARCH-01` (`ParticleSystem` 모듈 미설치 환경 준수 — 절차적 `Mesh`/풀링 빌보드 쿼드/프로시저럴 오디오만 사용, 차량 6-DOF 물리는 `core/` 소유 유지; MIT 저작권 고지 주석 포함)
+- **구현 항목:**
+  - **절차적 메시 버텍스 찌그러짐(Crumple Deformation):** RVP(MIT) `VehicleDamage` 방식을 참고해 충돌 월드 지점·법선·임펄스 세기에 비례하여 차체 3D 메시(`LowerBody`, `CabinGreenhouse` 등 분할 가능 메시)의 국부 버텍스를 영구 변형하고 노멀 재계산
+  - **탈락 파츠 물리 연출:** `core/`에서 파츠 탈락(`Detached`) 이벤트가 발생하면 차량에 붙어 있던 3D 파츠(앞범퍼/후드/스포일러/도어/휠)를 분리 스폰해 초기 속도+회전을 부여해 바닥에 튕기며 떨어지도록 연출 (시각 전용 `IgnoreRaycastLayer`, 일정 시간 후 정리)
+  - **손상 단계별 연기/스파크/화염 & 사운드:** 엔진 손상 50%+ 백색/회색 연기, 80%+ 검은 연기+화염 글로우 쿼드(무 `ParticleSystem`), `VehicleProceduralAudioController`에 금속 찌그러짐/파츠 탈락 파열음/손상 엔진 스퍼터링(부조) 사운드 추가
+  - **수리/리셋 원복:** 플레이어 및 AI 차량(경찰차·하이스트 트럭) 모두에 적용되며, 개러지 수리 또는 리셋 시 버텍스 및 탈락 파츠가 원본으로 깔끔히 복구됨
+- **완료 조건(DoD):**
+  - Unity Play Mode에서 고충격 충돌 시 차체가 실제로 찌그러지고 파츠가 날아가며, 전손 시 연기와 함께 멈추고 수리/리셋 시 원복됨 (`consoleErrors=0`)
+
+---
+
+### Track F — 승리 · 패배 · 결과 화면이 존재하는 완성된 소규모 게임 루프
+
+#### [x] `T2-15`: 최소 게임 플로우 컨트롤러 & 개러지/모드 선택 허브 (`GameSessionFlowController`)
+- **소유 영역:** `unity/Assets/Scripts/Runtime/` (`GameSessionFlowController.cs`, `Phase2HudOverlay.cs`, `TelemetryDebugHudAndExporter.cs`)
+- **연관 규약 / DEFERRED:** `MVP-SCOPE`, `RACE-01`, `VEHICLE-01`
+- **구현 항목:**
+  - **명확한 4단계 게임 상태 머신:**
+    1. `GarageHub` (모드 선택, 차량 내구도/마모/크레딧/악명/보험 등급 확인, 수리·정비·세팅·파산 대여차 진입)
+    2. `Countdown` (`3 - 2 - 1 - GO!` 출발 대기)
+    3. `ActiveRun` (게임 HUD 중심: 모드 목표·남은 시간/랩·순위·미니 데미지 다이어그램·계기판; 개발자용 `[F1]` 상세 텔레메트리 및 `[F4]~[F6]` 도메인 패널은 기본 접힘 상태로 깔끔히 분리)
+    4. `ResultScreen` (**VICTORY / MISSION SUCCESS / ESCAPED / BUSTED / WRECKED / TIME UP** 대형 결과 배너 + 완주 기록/순위 + 크레딧 정산·수리비/벌금·악명/보험 변화 요약 + `다시 도전` / `개러지로 복귀` 버튼)
+- **완료 조건(DoD):**
+  - Play Mode 진입 시 개발용 디버그 창이 화면을 가리지 않고, 모드 선택 → 카운트다운 → 주행 → 승패 결과 화면 → 개러지 복귀까지 마우스/키보드만으로 완주 가능
+
+#### [x] `T2-16`: 명확한 승패가 존재하는 플레이어블 게임 모드 3종 완성
+- **소유 영역:** `core/Runtime/Domain/Race/` + `unity/Assets/Scripts/Runtime/` (`Phase2WorldEntitiesController.cs`, `GameSessionFlowController.cs`)
+- **연관 규약 / DEFERRED:** `HEIST-01`, `RACE-01`, `RACE-02`, `POLICE-01/02`, `INS-01` / `RACE-RANK`, `POLICE-EDGE`, `WORLD-CONTENT`
+- **구현 항목:**
+  1. **하이스트 미션 (`Armored Convoy Hijack`, `HEIST-01`):** 호송 트럭 + 호위 SUV + 추격 경찰이 있는 상태에서 제한 시간(`120 s`) 내 호송 트럭 정지/파괴 후 경찰 제압 반경 이탈 → **`MISSION SUCCESS (+3,500 Cr)`** vs 제한 시간 초과/전손/체포 → **`FAILED (CONVOY ESCAPED / WRECKED / BUSTED)`**
+  2. **서킷 레이스 (`Official Race` / `Illegal Street Race`, `RACE-01/02`):** 원형 서킷 2랩(체크포인트 게이트 통과 판정) + AI 라이벌 2~3대와 동시 출발·실시간 순위(`1st / 4`) 표시. 공식 레이스는 사전 검차 통과 필수(실차 손상/마모 유지), 불법 레이스는 결승선 통과 즉시 순위 확정 후 원하면 추격 도주 연계 → **`1st VICTORY / PODIUM / FINISH`** (+순위별 상금) vs **`WRECKED / BUSTED`**
+  3. **경찰 추격 도주전 (`Pursuit Escape`, `POLICE-01/02`):** AI 경찰차 3~6대의 포위·충돌 공격을 피해 시야 이탈 + 수색 타이머(`8 s`) 완주 → **`ESCAPED (+25 악명, +1,500 Cr)`** vs 제압 반경 내 전손/정지 → **`BUSTED (체포·벌금·차량 압류)`**
+- **완료 조건(DoD):**
+  - 3종 모드 모두 실제 주행·충돌·가젯·AI 경쟁을 통해 승리 및 패배 조건이 자동으로 판정되고 결과 화면과 경제/도메인 상태에 반영됨
+
+#### [x] `T2-17`: 3D 월드 목표 인디케이터 · 차량 부위별 데미지 HUD · 개러지/파산 순환 연결
+- **소유 영역:** `unity/Assets/Scripts/Runtime/` (`Phase2HudOverlay.cs`, `Phase2WorldEntitiesController.cs`, `Phase2DomainSessionController.cs`)
+- **연관 규약 / DEFERRED:** `VEHICLE-01`, `INS-02`, `RACE-01`
+- **구현 항목:**
+  - **3D 목표·방향 안내:** 레이스 체크포인트 게이트(빛나는 아치/비콘), 결승선 배너, 하이스트 목표 차량 상단 마커, 화면 상단 목표 거리/방향 나침반
+  - **부위별 미니 데미지 다이어그램 HUD:** 좌하단 또는 계기판 옆에 차량 상면도(앞/뒤/좌/우/엔진/4륜)를 색상(녹→황→적→탈락)으로 표시
+  - **게임 루프-개러지 영속 순환:** 판 종료 시 차체 손상·타이어 마모·압류 상태·크레딧이 `garage_save.json`에 자동 반영되며, 전손/압류로 운행 가능 차량이 0대가 되면 개러지에서 즉시 무료 스톡 대여차로 PvE 레이스를 뛰어 `ReliefGrant` 구제 차량을 획득해 복귀 가능
+- **완료 조건(DoD):**
+  - 전손 → 결과 화면(`WRECKED`/`BUSTED`) → 개러지 복귀 → 수리 또는 무료 대여차 PvE 승리 → `ReliefGrant` 획득 후 재출전까지 끊김 없이 순환됨
+
+#### [x] `T2-18`: Phase 2B 통합 xUnit 테스트 & Play Mode 승패/파괴 E2E 검증
+- **소유 영역:** `tests/` (`VehicleDamageModelTests.cs`, `GameModeWinLoseFlowTests.cs`) + `.dotnet-build/eval/`
+- **연관 규약 / DEFERRED:** 전체 `AGREED` 불변식
+- **구현 항목:**
+  - `tests/VehicleDamageModelTests.cs`: 부위별 손상, 구동/조향 저하, 휠/파츠 탈락, 전손 시 구동 차단 및 `VehicleDestroyedFact` 발행 검증
+  - `tests/GameModeWinLoseFlowTests.cs`: 하이스트/레이스/추격전 승패 상태 전이 및 보상/벌금/압류/보험 격리 검증
+  - `.dotnet-build/eval/verify_phase2b_game.cs`: Unity Play Mode에서 차체 충돌 변형·파츠 탈락, 모드 시작 카운트다운→승리/패배 결과 화면 전환, 개러지 복귀 및 콘솔 에러 0 검증 + 1280×720 HUD/게임 화면 스크린샷 검수
+- **완료 조건(DoD):**
+  - `dotnet test` 신규 테스트 포함 100% 통과(경고 0, 실패 0) 및 Play Mode E2E + 스크린샷 검수 통과
+
+---
+
 ### Track D — 통합 검증 · 문서 마감 · `main` 병합 게이트
 
-#### [x] `T2-11`: Phase 2 엔드투엔드 xUnit 테스트 & Unity Play Mode 통합 검증 스크립트
+#### [x] `T2-11`: Phase 2A 엔드투엔드 xUnit 테스트 & Unity Play Mode 통합 검증 스크립트
 - **소유 영역:** `tests/` + `.dotnet-build/eval/`
 - **연관 규약 / DEFERRED:** 전체 `AGREED` 불변식
 - **구현 항목:**
@@ -151,12 +228,12 @@
 - **완료 조건(DoD):**
   - `dotnet test` 신규 테스트 포함 100% 통과(경고 0, 스킵 0) 및 Play Mode 통합 스크립트 `PASS`
 
-#### [x] `T2-12`: 최종 3단계 하드 게이트 · `HANDOFF.md` 갱신 · `main` 병합 및 `PRODUCTION-ENGINE` 결정 자료
+#### [ ] `T2-12`: 최종 3단계 하드 게이트 · `HANDOFF.md` 갱신 · `main` 병합 및 `PRODUCTION-ENGINE` 결정 자료
 - **소유 영역:** `docs/HANDOFF.md`, 브랜치 관리 (`phase2/integration` → `main`)
 - **연관 규약 / DEFERRED:** `PRODUCTION-ENGINE` (`DEFERRED` — 최종 결정은 사용자 승인 후)
 - **구현 항목:**
-  - [x] `powershell -ExecutionPolicy Bypass -File scripts/run_eval.ps1 -Label phase2-complete -Recompile -PlayModeSmoke -CaptureGameView` 통과 및 캡처 이미지 육안 검수
-  - [x] `docs/HANDOFF.md`를 Phase 2 완료 기준으로 갱신하고, Unity 6 유지 vs Unreal Engine 5 C++ 이식(`PRODUCTION-ENGINE`) 평가 요약 정리
+  - [x] `T2-13` ~ `T2-18` 완료 후 `powershell -ExecutionPolicy Bypass -File scripts/run_eval.ps1 -Label phase2b-game-complete -Recompile -PlayModeSmoke -CaptureGameView` 통과 및 캡처 이미지 육안 검수
+  - [x] `docs/HANDOFF.md` 갱신 및 `PRODUCTION-ENGINE` (Unity 6 유지 vs Unreal Engine 5 C++ 이식) 평가 요약 정리 (Phase 2B 최종 수치 반영 완료)
   - [ ] 사용자 최종 확인 후 `phase2/integration`을 `main`으로 병합 (`main` `bb97fd0`은 사용자 승인 대기 중)
 - **완료 조건(DoD):**
   - `run_eval.ps1` 3단계 모두 `PASS`, `consoleErrors=0`, 워킹 트리 클린 상태 확인
@@ -188,8 +265,23 @@ flowchart LR
         T29["T2-9 파산 대여차/ReliefGrant"]
     end
 
-    subgraph W4["Wave 4: 통합 검증 & main 병합"]
-        T211["T2-11 E2E 테스트 & CLI 검증"]
+    subgraph W4["Wave 4: Phase 2A 통합 검증 (완료)"]
+        T211["T2-11 Phase 2A E2E & CLI"]
+    end
+
+    subgraph W5["Wave 5: RVP 파괴 & 게임 플로우 기반 (병렬)"]
+        T213["T2-13 순수 C# 부위별 손상/파츠/전손"]
+        T214["T2-14 RVP 메시 변형/탈락 파츠/오디오"]
+        T215["T2-15 개러지 허브/카운트다운/결과 화면"]
+    end
+
+    subgraph W6["Wave 6: 승패 게임 모드 3종 & 순환 연결"]
+        T216["T2-16 하이스트/레이스/추격 승패 루프"]
+        T217["T2-17 3D 목표 마커/데미지 HUD/개러지 순환"]
+    end
+
+    subgraph W7["Wave 7: Phase 2B 최종 검증 & main 병합"]
+        T218["T2-18 파괴/승패 E2E 테스트 & 검수"]
         T212["T2-12 최종 게이트 & main 병합"]
     end
 
@@ -204,7 +296,15 @@ flowchart LR
     T28 --> T211
     T29 --> T211
     T210 --> T211
-    T211 --> T212
+    T211 --> T213
+    T211 --> T215
+    T213 --> T214
+    T213 --> T216
+    T214 --> T217
+    T215 --> T216
+    T216 --> T217
+    T217 --> T218
+    T218 --> T212
 ```
 
 ---
@@ -222,4 +322,6 @@ flowchart LR
 - [x] 구조화 경고(`MechanicalWarningRecord`) 면책이 일치하는 기계 계통에만 적용되고 무관한 외부 충돌 수리는 정상 보장되는가? (`INS-02`)
 - [x] 파산(운행 가능 0대) 시 무료 스톡 대여차로 최저 PvE 진입이 가능하며, `ReliefGrant`는 매각·폐차 `0`원 및 순정부품 이식 불가인가? (`VEHICLE-01`)
 - [x] `PlayerObservableTelemetryBundle`에 비공개 물리 상수가 누출되지 않고 무료 NPC 엔지니어가 LLM 호출 없이 동작하는가? (`AI-01`)
-- [x] `powershell -ExecutionPolicy Bypass -File scripts/run_eval.ps1 -Label phase2-complete -Recompile -PlayModeSmoke -CaptureGameView`가 경고 0, 실패 0, `consoleErrors=0`으로 통과했는가?
+- [x] `JustInvoke/Randomation-Vehicle-Physics` (MIT) 참조 부위별 차량 손상, 3D 메시 버텍스 변형, 파츠 탈락, 전손 시 구동 차단 및 `VehicleDestroyedFact` 자동 발행이 동작하는가? (`T2-13`, `T2-14`)
+- [x] 하이스트/레이스(공식·불법)/경찰 추격 3종 모드에서 시작(개러지 허브) → 카운트다운 → 주행 → 승리/패배 판정 → 결과 화면 → 보상·손상 영속 반영 → 재도전/개러지 순환이 완결되는가? (`T2-15` ~ `T2-17`)
+- [x] `powershell -ExecutionPolicy Bypass -File scripts/run_eval.ps1 -Label phase2b-game-complete -Recompile -PlayModeSmoke -CaptureGameView`가 경고 0, 실패 0, `consoleErrors=0`으로 통과했는가? (`T2-18`, `T2-12`)

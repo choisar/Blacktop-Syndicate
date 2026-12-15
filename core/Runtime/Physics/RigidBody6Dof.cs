@@ -23,6 +23,8 @@ namespace Blacktop.Core.Physics
         public Vec3 PreviousLinearVelocity { get; private set; }
         public Vec3 LastLinearAccelerationWorld { get; private set; }
         public double LastCollisionImpulseNewtonSec { get; private set; }
+        public Vec3 LastCollisionContactPointWorld { get; private set; }
+        public Vec3 LastCollisionNormalWorld { get; private set; }
 
         private Vec3 _forceAccumulator;
         private Vec3 _torqueAccumulator;
@@ -63,6 +65,8 @@ namespace Blacktop.Core.Physics
             PreviousLinearVelocity = Vec3.Zero;
             LastLinearAccelerationWorld = Vec3.Zero;
             LastCollisionImpulseNewtonSec = 0.0;
+            LastCollisionContactPointWorld = position;
+            LastCollisionNormalWorld = Vec3.Up;
             _forceAccumulator = Vec3.Zero;
             _torqueAccumulator = Vec3.Zero;
         }
@@ -143,6 +147,10 @@ namespace Blacktop.Core.Physics
             LastCollisionImpulseNewtonSec = System.Math.Max(
                 LastCollisionImpulseNewtonSec,
                 worldImpulseNewtonSec.Length);
+            LastCollisionContactPointWorld = worldPoint;
+            LastCollisionNormalWorld = worldImpulseNewtonSec.LengthSquared > 1e-6
+                ? worldImpulseNewtonSec.Normalized()
+                : Vec3.Up;
         }
 
         public void Integrate(in VehicleSpec spec, IWorldCollisionQuery world, double fixedDt)
@@ -226,6 +234,8 @@ namespace Blacktop.Core.Physics
                         localDeltaL.Z / LocalPrincipalInertia.Z));
 
                     LastCollisionImpulseNewtonSec = jNormal;
+                    LastCollisionContactPointWorld = contactPoint;
+                    LastCollisionNormalWorld = n;
                 }
             }
 

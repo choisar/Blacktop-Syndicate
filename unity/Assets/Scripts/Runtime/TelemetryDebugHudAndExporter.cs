@@ -20,8 +20,10 @@ namespace Blacktop.Unity.Runtime
         public PrototypeTrackAutopilot autopilot;
 
         private string _lastExportStatus = "Press F9 (or click Export) to write JSON + Markdown telemetry.";
-        private bool _showTelemetryPanel = true;
+        private bool _showTelemetryPanel = false;
         private bool _showSetupDrawer = false;
+
+        public void SetTelemetryVisible(bool visible) => _showTelemetryPanel = visible;
 
         private int _lastObservedShiftCounter = -1;
         private float _shiftFlashRemaining;

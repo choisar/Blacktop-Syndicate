@@ -26,6 +26,7 @@ namespace Blacktop.Unity.Runtime
     {
         private const int IgnoreRaycastLayer = 2;
         private const int MaxPoliceUnits = 6;
+        private const int MaxRaceRivals = 6;
         private const double FixedStepSeconds = VehicleSimulation.DefaultFixedDeltaTime;
         private const string FallbackPlayerVehicleId = "veh_player";
 
@@ -46,11 +47,21 @@ namespace Blacktop.Unity.Runtime
             public Transform WheelFR;
             public Transform WheelRL;
             public Transform WheelRR;
+            public VehicleDamageVisualController DamageVisuals;
+            public List<Mesh> CreatedMeshes;
             public VehicleVisualSnapshot PrevSnapshot;
             public VehicleVisualSnapshot CurrSnapshot;
             public double EmpRemainingSeconds;
             public double LateralOffsetMeters;
             public double TargetSpeedKph;
+        }
+
+        private sealed class CheckpointGate
+        {
+            public GameObject Root;
+            public Vector3 WorldPosition;
+            public float ThetaDeg;
+            public readonly List<Renderer> Renderers = new List<Renderer>(4);
         }
 
         private readonly PursuitEncounterRuntime _pursuitRuntime = new PursuitEncounterRuntime();
@@ -59,6 +70,9 @@ namespace Blacktop.Unity.Runtime
 
         private readonly List<AiEntity> _policeEntities = new List<AiEntity>(MaxPoliceUnits);
         private readonly List<VehicleSimulation> _policeSimulations = new List<VehicleSimulation>(MaxPoliceUnits);
+        private readonly List<AiEntity> _raceEntities = new List<AiEntity>(MaxRaceRivals);
+        private readonly List<VehicleSimulation> _raceSimulations = new List<VehicleSimulation>(MaxRaceRivals);
+        private readonly List<CheckpointGate> _checkpointGates = new List<CheckpointGate>(16);
         private readonly List<Material> _createdMaterials = new List<Material>();
 
         private readonly FactEventBus _fallbackFactBus = new FactEventBus();
@@ -72,12 +86,15 @@ namespace Blacktop.Unity.Runtime
         private UnityWorldCollisionQueryAdapter _worldQuery;
         private VehicleGadgetController _gadgetController;
         private PhysicsProfile _aiStreetProfile;
+        private PhysicsProfile _aiCompetitiveProfile;
         private VehicleSpec _policeSpec;
         private VehicleSetup _policeSetup;
         private VehicleSpec _convoySpec;
         private VehicleSetup _convoySetup;
         private VehicleSpec _escortSpec;
         private VehicleSetup _escortSetup;
+        private VehicleSpec _raceRivalSpec;
+        private VehicleSetup _raceRivalSetup;
 
         // Shared procedural materials (all destroyed cleanly in OnDestroy)
         private bool _materialsBuilt;
@@ -89,20 +106,37 @@ namespace Blacktop.Unity.Runtime
         private Material _convoyGoldMat;
         private Material _escortCharcoalMat;
         private Material _escortAccentMat;
+        private Material[] _raceRivalBodyMats;
         private Material _cabinGlassMat;
         private Material _bumperSteelMat;
         private Material _tailLightMat;
         private Material _tireMat;
         private Material _rimMat;
+        private Material _gateIdleMat;
+        private Material _gateActiveMat;
+        private Material _gateStartIdleMat;
+        private Material _gateStartActiveMat;
+        private Material _objectiveBeaconMat;
 
         private string _registeredPlayerWorldId;
         private bool _subscribed;
         private int _spawnSeq;
+        private bool _convoyReachedCruiseSpeed;
+        private int _highlightedGateIndex = -1;
+        private bool _countdownHold;
+        private Vector3 _activeObjectiveWorldPosition;
+        private string _activeObjectiveLabel = string.Empty;
+        private bool _hasActiveObjective;
+        private GameObject _objectiveBeaconRoot;
+        private Transform _objectiveBeaconDiamond;
 
         public PursuitEncounterRuntime PursuitRuntime => _pursuitRuntime;
         public HeistMissionRuntime HeistRuntime => _heistRuntime;
         public int ActivePoliceCount => _policeEntities.Count;
+        public int ActiveRaceRivalCount => _raceEntities.Count;
         public bool HasActiveHeistConvoy => _convoyEntity != null && _heistRuntime.Status == HeistMissionStatus.InProgress;
+        public Vector3 ActiveObjectiveWorldPosition => _activeObjectiveWorldPosition;
+        public string ActiveObjectiveLabel => _activeObjectiveLabel;
         public double NearestPoliceDistanceMeters => ComputeNearestPoliceDistanceMeters();
         public double EscapeProgressNormalized =>
             (_pursuitRuntime.IsActive && _pursuitRuntime.SearchEscapeSeconds > 0.0)
@@ -134,6 +168,16 @@ namespace Blacktop.Unity.Runtime
             UnsubscribeBridge();
             ClearPoliceEntities();
             ClearHeistEntities();
+            _convoyReachedCruiseSpeed = false;
+            ClearRaceOpponents();
+            ClearCheckpointGates();
+
+            if (_objectiveBeaconRoot != null)
+            {
+                Destroy(_objectiveBeaconRoot);
+                _objectiveBeaconRoot = null;
+                _objectiveBeaconDiamond = null;
+            }
 
             for (int i = 0; i < _createdMaterials.Count; i++)
             {
@@ -164,11 +208,21 @@ namespace Blacktop.Unity.Runtime
                         : new Color(0.16f, 0.58f, 1.0f);
                 }
             }
+
+            if (_materialsBuilt && _checkpointGates.Count > 0)
+            {
+                float pulse = 0.78f + 0.22f * Mathf.Sin(Time.time * 5.0f);
+                if (_gateActiveMat != null)
+                    _gateActiveMat.color = new Color(0.16f * pulse, 1.0f * pulse, 0.52f * pulse);
+                if (_gateStartActiveMat != null)
+                    _gateStartActiveMat.color = new Color(1.0f * pulse, 0.84f * pulse, 0.14f * pulse);
+            }
         }
 
         private void LateUpdate()
         {
             ApplyAllEntityVisualPoses();
+            UpdateObjectiveStateAndBeacon();
         }
 
         public void StartLivePursuit(int unitCount)
@@ -206,7 +260,16 @@ namespace Blacktop.Unity.Runtime
                     spawnPos.ToCore(),
                     spawnRot.ToCore());
 
-                GameObject root = BuildPoliceCruiserVisual(unitId, out Transform chassis, out Transform wFl, out Transform wFr, out Transform wRl, out Transform wRr);
+                GameObject root = BuildPoliceCruiserVisual(
+                    unitId,
+                    sim,
+                    out Transform chassis,
+                    out Transform wFl,
+                    out Transform wFr,
+                    out Transform wRl,
+                    out Transform wRr,
+                    out VehicleDamageVisualController dmgCtrl,
+                    out List<Mesh> createdMeshes);
                 WorldVehicleEntry entry = _simWorld.AddVehicle(unitId, sim, actorCtx, frontalDamageAttenuation: 0.75);
 
                 AiEntity entity = new AiEntity
@@ -222,6 +285,8 @@ namespace Blacktop.Unity.Runtime
                     WheelFR = wFr,
                     WheelRL = wRl,
                     WheelRR = wRr,
+                    DamageVisuals = dmgCtrl,
+                    CreatedMeshes = createdMeshes,
                     PrevSnapshot = sim.CurrentVisualSnapshot,
                     CurrSnapshot = sim.CurrentVisualSnapshot,
                     EmpRemainingSeconds = 0.0,
@@ -235,12 +300,14 @@ namespace Blacktop.Unity.Runtime
             }
 
             _pursuitRuntime.StartEncounter("enc_live_01");
+            UpdateObjectiveStateAndBeacon();
         }
 
         public void StopLivePursuit()
         {
             _pursuitRuntime.StopEncounter();
             ClearPoliceEntities();
+            UpdateObjectiveStateAndBeacon();
         }
 
         public void StartHeistMission(bool withPoliceEscort = true)
@@ -250,6 +317,7 @@ namespace Blacktop.Unity.Runtime
                 return;
 
             ClearHeistEntities();
+            _convoyReachedCruiseSpeed = false;
 
             Vector3 playerPos = bridge.Simulation.CurrentState.Position.ToUnity();
             float playerThetaDeg = ComputeClockwiseAngleDeg(playerPos.x, playerPos.z);
@@ -270,7 +338,16 @@ namespace Blacktop.Unity.Runtime
                 convoyPos.ToCore(),
                 convoyRot.ToCore());
 
-            GameObject convoyRoot = BuildConvoyVanVisual(convoyId, out Transform cChassis, out Transform cFl, out Transform cFr, out Transform cRl, out Transform cRr);
+            GameObject convoyRoot = BuildConvoyVanVisual(
+                convoyId,
+                convoySim,
+                out Transform cChassis,
+                out Transform cFl,
+                out Transform cFr,
+                out Transform cRl,
+                out Transform cRr,
+                out VehicleDamageVisualController cDmgCtrl,
+                out List<Mesh> cMeshes);
             WorldVehicleEntry convoyEntry = _simWorld.AddVehicle(convoyId, convoySim, convoyCtx, frontalDamageAttenuation: 0.70);
 
             _convoyEntity = new AiEntity
@@ -286,6 +363,8 @@ namespace Blacktop.Unity.Runtime
                 WheelFR = cFr,
                 WheelRL = cRl,
                 WheelRR = cRr,
+                DamageVisuals = cDmgCtrl,
+                CreatedMeshes = cMeshes,
                 PrevSnapshot = convoySim.CurrentVisualSnapshot,
                 CurrSnapshot = convoySim.CurrentVisualSnapshot,
                 EmpRemainingSeconds = 0.0,
@@ -310,7 +389,16 @@ namespace Blacktop.Unity.Runtime
                 escortPos.ToCore(),
                 escortRot.ToCore());
 
-            GameObject escortRoot = BuildEscortSuvVisual(escortId, out Transform eChassis, out Transform eFl, out Transform eFr, out Transform eRl, out Transform eRr);
+            GameObject escortRoot = BuildEscortSuvVisual(
+                escortId,
+                escortSim,
+                out Transform eChassis,
+                out Transform eFl,
+                out Transform eFr,
+                out Transform eRl,
+                out Transform eRr,
+                out VehicleDamageVisualController eDmgCtrl,
+                out List<Mesh> eMeshes);
             WorldVehicleEntry escortEntry = _simWorld.AddVehicle(escortId, escortSim, escortCtx, frontalDamageAttenuation: 0.80);
 
             _escortEntity = new AiEntity
@@ -326,6 +414,8 @@ namespace Blacktop.Unity.Runtime
                 WheelFR = eFr,
                 WheelRL = eRl,
                 WheelRR = eRr,
+                DamageVisuals = eDmgCtrl,
+                CreatedMeshes = eMeshes,
                 PrevSnapshot = escortSim.CurrentVisualSnapshot,
                 CurrSnapshot = escortSim.CurrentVisualSnapshot,
                 EmpRemainingSeconds = 0.0,
@@ -338,12 +428,219 @@ namespace Blacktop.Unity.Runtime
 
             if (withPoliceEscort && !_pursuitRuntime.IsActive)
                 StartLivePursuit(2);
+
+            UpdateObjectiveStateAndBeacon();
         }
 
         public void AbortHeistMission()
         {
             _heistRuntime.AbortMission();
             ClearHeistEntities();
+            _convoyReachedCruiseSpeed = false;
+            UpdateObjectiveStateAndBeacon();
+        }
+
+        public void ResetHeistRuntimeToInactive()
+        {
+            _heistRuntime.ResetToInactive();
+            ClearHeistEntities();
+            _convoyReachedCruiseSpeed = false;
+            UpdateObjectiveStateAndBeacon();
+        }
+
+        public void SetCountdownHold(bool hold) => _countdownHold = hold;
+
+        public void StartRaceOpponents(int count, bool competitiveProfile)
+        {
+            EnsureInitialized();
+            if (bridge == null || bridge.Simulation == null || _worldQuery == null)
+                return;
+
+            ClearRaceOpponents();
+
+            int clampedCount = Mathf.Clamp(count, 1, MaxRaceRivals);
+            PhysicsProfile profile = competitiveProfile ? _aiCompetitiveProfile : _aiStreetProfile;
+            SessionCapabilityFlags caps = competitiveProfile
+                ? SessionCapabilityFlags.OfficialRaceDirection
+                : SessionCapabilityFlags.OpenWorldAndHeistDirection;
+            SessionType sessionType = competitiveProfile ? SessionType.OfficialRace : SessionType.IllegalRace;
+            string sessionId = competitiveProfile ? "unity_official_race" : "unity_illegal_race";
+
+            float[] gridThetas = { 1.8f, 1.8f, 0.0f, 3.6f, 3.6f, 5.4f };
+            float[] gridRadii = { 213.6f, 206.4f, 214.2f, 213.6f, 206.4f, 210.0f };
+            double[] lateralOffsets = { 3.5, -3.5, 4.0, 2.5, -2.5, 0.0 };
+            double[] targetSpeedsKph = { 178.0, 166.0, 156.0, 162.0, 170.0, 148.0 };
+            string[] rivalNames = { "Rival Kuro", "Rival Vera", "Rival Jin", "Rival Sora", "Rival Rex", "Rival Nao" };
+
+            for (int i = 0; i < clampedCount; i++)
+            {
+                float spawnThetaDeg = gridThetas[i];
+                Vector3 spawnPos = ComputeRingPosition(spawnThetaDeg, gridRadii[i], 0.62f);
+                Quaternion spawnRot = Quaternion.Euler(0f, spawnThetaDeg, 0f);
+
+                string rivalId = $"race_rival_{++_spawnSeq:D3}_{i + 1}";
+                string label = rivalNames[i % rivalNames.Length];
+                ActorContext actorCtx = new ActorContext(rivalId, sessionId, sessionType, ActorRole.RaceParticipant);
+
+                VehicleSimulation sim = new VehicleSimulation(
+                    _raceRivalSpec,
+                    _raceRivalSetup,
+                    profile,
+                    caps,
+                    _worldQuery,
+                    spawnPos.ToCore(),
+                    spawnRot.ToCore());
+
+                Material bodyMat = _raceRivalBodyMats[i % _raceRivalBodyMats.Length];
+                GameObject root = BuildRaceRivalVisual(
+                    rivalId,
+                    sim,
+                    bodyMat,
+                    out Transform chassis,
+                    out Transform wFl,
+                    out Transform wFr,
+                    out Transform wRl,
+                    out Transform wRr,
+                    out VehicleDamageVisualController dmgCtrl,
+                    out List<Mesh> createdMeshes);
+
+                WorldVehicleEntry entry = _simWorld.AddVehicle(rivalId, sim, actorCtx, frontalDamageAttenuation: 0.90);
+
+                AiEntity entity = new AiEntity
+                {
+                    EntityId = rivalId,
+                    Label = label,
+                    Role = ActorRole.RaceParticipant,
+                    Simulation = sim,
+                    WorldEntry = entry,
+                    RootObject = root,
+                    ChassisRoot = chassis,
+                    WheelFL = wFl,
+                    WheelFR = wFr,
+                    WheelRL = wRl,
+                    WheelRR = wRr,
+                    DamageVisuals = dmgCtrl,
+                    CreatedMeshes = createdMeshes,
+                    PrevSnapshot = sim.CurrentVisualSnapshot,
+                    CurrSnapshot = sim.CurrentVisualSnapshot,
+                    EmpRemainingSeconds = 0.0,
+                    LateralOffsetMeters = lateralOffsets[i],
+                    TargetSpeedKph = targetSpeedsKph[i]
+                };
+
+                ApplyEntityVisualPose(entity);
+                _raceEntities.Add(entity);
+                _raceSimulations.Add(sim);
+            }
+        }
+
+        public void ClearRaceOpponents()
+        {
+            for (int i = 0; i < _raceEntities.Count; i++)
+            {
+                DestroyEntity(_raceEntities[i]);
+            }
+            _raceEntities.Clear();
+            _raceSimulations.Clear();
+        }
+
+        public IReadOnlyList<VehicleSimulation> GetActiveRaceRivalSimulations() => _raceSimulations;
+
+        public void SpawnCheckpointGates(int gateCount)
+        {
+            EnsureInitialized();
+            ClearCheckpointGates();
+
+            int count = Mathf.Clamp(gateCount, 2, 24);
+            float stepDeg = 360f / count;
+
+            for (int i = 0; i < count; i++)
+            {
+                float thetaDeg = i * stepDeg;
+                Vector3 pos = ComputeRingPosition(thetaDeg, PrototypeTrackBootstrap.RingRadiusMeters, 0f);
+                Quaternion rot = Quaternion.Euler(0f, thetaDeg, 0f);
+
+                GameObject gateRoot = new GameObject($"CheckpointGate_{i:D2}");
+                gateRoot.layer = IgnoreRaycastLayer;
+                gateRoot.transform.SetParent(transform, false);
+                gateRoot.transform.SetPositionAndRotation(pos, rot);
+
+                CheckpointGate gate = new CheckpointGate
+                {
+                    Root = gateRoot,
+                    WorldPosition = pos,
+                    ThetaDeg = thetaDeg
+                };
+
+                GameObject leftPillar = CreateVisualBox("PillarL", gateRoot.transform, new Vector3(-12.8f, 3.2f, 0f), new Vector3(0.55f, 6.4f, 0.55f), _gateIdleMat);
+                GameObject rightPillar = CreateVisualBox("PillarR", gateRoot.transform, new Vector3(12.8f, 3.2f, 0f), new Vector3(0.55f, 6.4f, 0.55f), _gateIdleMat);
+                GameObject crossbeam = CreateVisualBox("Crossbeam", gateRoot.transform, new Vector3(0f, 6.6f, 0f), new Vector3(26.2f, 0.78f, 0.78f), _gateIdleMat);
+                GameObject crown = CreateVisualBox("CrownMarker", gateRoot.transform, new Vector3(0f, 7.35f, 0f), new Vector3(2.4f, 0.65f, 1.1f), _gateIdleMat);
+
+                gate.Renderers.Add(leftPillar.GetComponent<Renderer>());
+                gate.Renderers.Add(rightPillar.GetComponent<Renderer>());
+                gate.Renderers.Add(crossbeam.GetComponent<Renderer>());
+                gate.Renderers.Add(crown.GetComponent<Renderer>());
+
+                _checkpointGates.Add(gate);
+            }
+
+            HighlightCheckpointGate(1 % count);
+        }
+
+        public void HighlightCheckpointGate(int nextGateIndex)
+        {
+            if (_checkpointGates.Count == 0)
+            {
+                _highlightedGateIndex = -1;
+                UpdateObjectiveStateAndBeacon();
+                return;
+            }
+
+            int count = _checkpointGates.Count;
+            int wrapped = ((nextGateIndex % count) + count) % count;
+            _highlightedGateIndex = wrapped;
+
+            for (int i = 0; i < count; i++)
+            {
+                bool isNext = i == wrapped;
+                Material mat = isNext
+                    ? (i == 0 ? _gateStartActiveMat : _gateActiveMat)
+                    : (i == 0 ? _gateStartIdleMat : _gateIdleMat);
+
+                CheckpointGate gate = _checkpointGates[i];
+                for (int r = 0; r < gate.Renderers.Count; r++)
+                {
+                    if (gate.Renderers[r] != null)
+                        gate.Renderers[r].sharedMaterial = mat;
+                }
+            }
+
+            UpdateObjectiveStateAndBeacon();
+        }
+
+        public void ClearCheckpointGates()
+        {
+            for (int i = 0; i < _checkpointGates.Count; i++)
+            {
+                if (_checkpointGates[i].Root != null)
+                    Destroy(_checkpointGates[i].Root);
+            }
+            _checkpointGates.Clear();
+            _highlightedGateIndex = -1;
+            UpdateObjectiveStateAndBeacon();
+        }
+
+        public void ResetAllAiDamageVisuals()
+        {
+            for (int i = 0; i < _policeEntities.Count; i++)
+                _policeEntities[i].DamageVisuals?.ResetDamageVisuals();
+
+            _convoyEntity?.DamageVisuals?.ResetDamageVisuals();
+            _escortEntity?.DamageVisuals?.ResetDamageVisuals();
+
+            for (int i = 0; i < _raceEntities.Count; i++)
+                _raceEntities[i].DamageVisuals?.ResetDamageVisuals();
         }
 
         public bool TryFindNearestAiVehicle(
@@ -380,6 +677,11 @@ namespace Blacktop.Unity.Runtime
                 EvaluateCandidate(_policeEntities[i], fromWorldPos, flatForward, maxRangeMeters, ref bestForward, ref bestForwardDist, ref bestAny, ref bestAnyDist);
             }
 
+            for (int i = 0; i < _raceEntities.Count; i++)
+            {
+                EvaluateCandidate(_raceEntities[i], fromWorldPos, flatForward, maxRangeMeters, ref bestForward, ref bestForwardDist, ref bestAny, ref bestAnyDist);
+            }
+
             AiEntity chosen = bestForward ?? bestAny;
             if (chosen == null || chosen.Simulation == null || chosen.ChassisRoot == null)
                 return false;
@@ -406,6 +708,12 @@ namespace Blacktop.Unity.Runtime
             for (int i = 0; i < _policeEntities.Count; i++)
             {
                 if (TryApplyEmpToEntity(_policeEntities[i], originWorld, radiusSq, durationSeconds))
+                    hitCount++;
+            }
+
+            for (int i = 0; i < _raceEntities.Count; i++)
+            {
+                if (TryApplyEmpToEntity(_raceEntities[i], originWorld, radiusSq, durationSeconds))
                     hitCount++;
             }
 
@@ -468,14 +776,26 @@ namespace Blacktop.Unity.Runtime
 
             SyncPlayerEntry(playerSim, in playerInput);
 
-            if (_policeEntities.Count == 0 && _convoyEntity == null && _escortEntity == null)
+            if (_policeEntities.Count == 0 && _convoyEntity == null && _escortEntity == null && _raceEntities.Count == 0)
                 return;
 
             VehiclePhysicalState playerState = playerSim.CurrentState;
+            VehicleInputFrame holdBrakeInput = new VehicleInputFrame(
+                throttle: 0.0,
+                brake: 1.0,
+                steer: 0.0,
+                handbrake: 1.0,
+                autoShiftAssist: true);
 
             for (int i = 0; i < _policeEntities.Count; i++)
             {
                 AiEntity unit = _policeEntities[i];
+                if (_countdownHold)
+                {
+                    StepEntityWithInput(unit, in holdBrakeInput);
+                    continue;
+                }
+
                 if (unit.EmpRemainingSeconds > 0.0)
                     unit.EmpRemainingSeconds = System.Math.Max(0.0, unit.EmpRemainingSeconds - FixedStepSeconds);
 
@@ -488,25 +808,51 @@ namespace Blacktop.Unity.Runtime
                     lateralOffsetMeters: unit.LateralOffsetMeters);
 
                 VehicleInputFrame effectiveInput = EmpEmitterController.ApplyDisruptionToInput(in rawInput, unit.EmpRemainingSeconds);
-                unit.PrevSnapshot = unit.CurrSnapshot;
-                VehiclePhysicalState stepped = unit.Simulation.Step(in effectiveInput, FixedStepSeconds);
-                unit.CurrSnapshot = unit.Simulation.CurrentVisualSnapshot;
-                unit.WorldEntry.PreImpactRecorder.Record(in stepped, in effectiveInput);
+                StepEntityWithInput(unit, in effectiveInput);
             }
 
             if (_convoyEntity != null)
             {
-                StepConvoyEntity(_convoyEntity);
+                if (_countdownHold)
+                    StepEntityWithInput(_convoyEntity, in holdBrakeInput);
+                else
+                    StepConvoyEntity(_convoyEntity);
             }
 
             if (_escortEntity != null)
             {
-                StepEscortEntity(_escortEntity);
+                if (_countdownHold)
+                    StepEntityWithInput(_escortEntity, in holdBrakeInput);
+                else
+                    StepEscortEntity(_escortEntity);
+            }
+
+            for (int i = 0; i < _raceEntities.Count; i++)
+            {
+                AiEntity rival = _raceEntities[i];
+                if (_countdownHold)
+                {
+                    StepEntityWithInput(rival, in holdBrakeInput);
+                    continue;
+                }
+
+                if (rival.EmpRemainingSeconds > 0.0)
+                    rival.EmpRemainingSeconds = System.Math.Max(0.0, rival.EmpRemainingSeconds - FixedStepSeconds);
+
+                VehiclePhysicalState rivalState = rival.Simulation.CurrentState;
+                VehicleInputFrame rawInput = AiVehicleDriverController.ComputeRingCruiseInput(
+                    in rivalState,
+                    ringRadiusMeters: PrototypeTrackBootstrap.RingRadiusMeters + rival.LateralOffsetMeters,
+                    targetSpeedKph: rival.TargetSpeedKph,
+                    maxThrottleScale: 0.96);
+
+                VehicleInputFrame effectiveInput = EmpEmitterController.ApplyDisruptionToInput(in rawInput, rival.EmpRemainingSeconds);
+                StepEntityWithInput(rival, in effectiveInput);
             }
 
             _simWorld.ResolveAllVehicleCollisions();
 
-            if (_pursuitRuntime.IsActive && _policeSimulations.Count > 0)
+            if (!_countdownHold && _pursuitRuntime.IsActive && _policeSimulations.Count > 0)
             {
                 string playerVehicleId = domainController != null && !string.IsNullOrEmpty(domainController.ActiveVehicleId)
                     ? domainController.ActiveVehicleId
@@ -532,11 +878,25 @@ namespace Blacktop.Unity.Runtime
                 }
             }
 
-            if (_convoyEntity != null && _heistRuntime.Status == HeistMissionStatus.InProgress)
+            if (!_countdownHold && _convoyEntity != null && _heistRuntime.Status == HeistMissionStatus.InProgress)
             {
-                PlayerGarageState garage = domainController != null ? domainController.PlayerGarage : _fallbackGarage;
-                _heistRuntime.StepMission(_convoyEntity.Simulation, garage, FixedStepSeconds);
+                if (!_convoyReachedCruiseSpeed && _convoyEntity.Simulation.CurrentState.SpeedKph > _heistRuntime.TargetImmobilizeSpeedKph)
+                    _convoyReachedCruiseSpeed = true;
+
+                if (_convoyReachedCruiseSpeed || _convoyEntity.Simulation.CurrentState.CumulativeStructuralDamageNormalized >= HeistMissionRuntime.DefaultDestroyDamageThreshold)
+                {
+                    PlayerGarageState garage = domainController != null ? domainController.PlayerGarage : _fallbackGarage;
+                    _heistRuntime.StepMission(_convoyEntity.Simulation, garage, FixedStepSeconds);
+                }
             }
+        }
+
+        private static void StepEntityWithInput(AiEntity entity, in VehicleInputFrame input)
+        {
+            entity.PrevSnapshot = entity.CurrSnapshot;
+            VehiclePhysicalState stepped = entity.Simulation.Step(in input, FixedStepSeconds);
+            entity.CurrSnapshot = entity.Simulation.CurrentVisualSnapshot;
+            entity.WorldEntry.PreImpactRecorder.Record(in stepped, in input);
         }
 
         private void StepConvoyEntity(AiEntity convoy)
@@ -624,12 +984,17 @@ namespace Blacktop.Unity.Runtime
         {
             StopLivePursuit();
             ClearHeistEntities();
+            _convoyReachedCruiseSpeed = false;
             _heistRuntime.ResetToInactive();
+            ClearRaceOpponents();
+            ClearCheckpointGates();
+            _countdownHold = false;
             if (!string.IsNullOrEmpty(_registeredPlayerWorldId))
             {
                 _simWorld.RemoveVehicle(_registeredPlayerWorldId);
                 _registeredPlayerWorldId = null;
             }
+            UpdateObjectiveStateAndBeacon();
         }
 
         private void SyncPlayerEntry(VehicleSimulation playerSim, in VehicleInputFrame playerInput)
@@ -761,6 +1126,16 @@ namespace Blacktop.Unity.Runtime
             _simWorld.RemoveVehicle(entity.EntityId);
             if (entity.RootObject != null)
                 Destroy(entity.RootObject);
+
+            if (entity.CreatedMeshes != null)
+            {
+                for (int i = 0; i < entity.CreatedMeshes.Count; i++)
+                {
+                    if (entity.CreatedMeshes[i] != null)
+                        Destroy(entity.CreatedMeshes[i]);
+                }
+                entity.CreatedMeshes.Clear();
+            }
         }
 
         private double ComputeNearestPoliceDistanceMeters()
@@ -791,6 +1166,113 @@ namespace Blacktop.Unity.Runtime
                 ApplyEntityVisualPose(_convoyEntity);
             if (_escortEntity != null)
                 ApplyEntityVisualPose(_escortEntity);
+
+            for (int i = 0; i < _raceEntities.Count; i++)
+                ApplyEntityVisualPose(_raceEntities[i]);
+        }
+
+        private void UpdateObjectiveStateAndBeacon()
+        {
+            float beaconBaseHeight = 4.2f;
+            Color beaconColor = new Color(1.0f, 0.84f, 0.14f);
+
+            if (HasActiveHeistConvoy && _convoyEntity != null && _convoyEntity.Simulation != null)
+            {
+                _hasActiveObjective = true;
+                _activeObjectiveWorldPosition = _convoyEntity.Simulation.CurrentState.Position.ToUnity();
+                _activeObjectiveLabel = "Armored Convoy";
+                beaconBaseHeight = 4.3f;
+                beaconColor = new Color(1.0f, 0.78f, 0.16f);
+            }
+            else if (_checkpointGates.Count > 0 && _highlightedGateIndex >= 0 && _highlightedGateIndex < _checkpointGates.Count)
+            {
+                _hasActiveObjective = true;
+                _activeObjectiveWorldPosition = _checkpointGates[_highlightedGateIndex].WorldPosition;
+                _activeObjectiveLabel = _highlightedGateIndex == 0
+                    ? "Finish Gate"
+                    : $"Checkpoint {_highlightedGateIndex}/{_checkpointGates.Count}";
+                beaconBaseHeight = 8.4f;
+                beaconColor = _highlightedGateIndex == 0
+                    ? new Color(1.0f, 0.84f, 0.14f)
+                    : new Color(0.18f, 1.0f, 0.50f);
+            }
+            else if (_pursuitRuntime.IsActive && _policeEntities.Count > 0 && bridge != null && bridge.Simulation != null)
+            {
+                Vec3 playerPos = bridge.Simulation.CurrentState.Position;
+                AiEntity nearestUnit = null;
+                double nearestSq = double.PositiveInfinity;
+                for (int i = 0; i < _policeEntities.Count; i++)
+                {
+                    AiEntity unit = _policeEntities[i];
+                    if (unit == null || unit.Simulation == null)
+                        continue;
+                    double dSq = (unit.Simulation.CurrentState.Position - playerPos).LengthSquared;
+                    if (dSq < nearestSq)
+                    {
+                        nearestSq = dSq;
+                        nearestUnit = unit;
+                    }
+                }
+
+                if (nearestUnit != null)
+                {
+                    _hasActiveObjective = true;
+                    _activeObjectiveWorldPosition = nearestUnit.Simulation.CurrentState.Position.ToUnity();
+                    _activeObjectiveLabel = "Evade Police";
+                    beaconBaseHeight = 3.8f;
+                    beaconColor = new Color(1.0f, 0.24f, 0.20f);
+                }
+                else
+                {
+                    _hasActiveObjective = false;
+                    _activeObjectiveWorldPosition = Vector3.zero;
+                    _activeObjectiveLabel = string.Empty;
+                }
+            }
+            else
+            {
+                _hasActiveObjective = false;
+                _activeObjectiveWorldPosition = Vector3.zero;
+                _activeObjectiveLabel = string.Empty;
+            }
+
+            if (!_hasActiveObjective)
+            {
+                if (_objectiveBeaconRoot != null && _objectiveBeaconRoot.activeSelf)
+                    _objectiveBeaconRoot.SetActive(false);
+                return;
+            }
+
+            EnsureObjectiveBeaconVisual();
+            if (_objectiveBeaconRoot != null)
+            {
+                if (!_objectiveBeaconRoot.activeSelf)
+                    _objectiveBeaconRoot.SetActive(true);
+
+                float bob = Mathf.Sin(Time.time * 4.2f) * 0.35f;
+                _objectiveBeaconRoot.transform.position = _activeObjectiveWorldPosition + Vector3.up * (beaconBaseHeight + bob);
+                if (_objectiveBeaconDiamond != null)
+                    _objectiveBeaconDiamond.rotation = Quaternion.Euler(35f, Time.time * 110f, 35f);
+                if (_objectiveBeaconMat != null)
+                    _objectiveBeaconMat.color = beaconColor;
+            }
+        }
+
+        private void EnsureObjectiveBeaconVisual()
+        {
+            if (_objectiveBeaconRoot != null || !_materialsBuilt)
+                return;
+
+            GameObject root = new GameObject("ObjectiveTargetBeacon");
+            root.layer = IgnoreRaycastLayer;
+            root.transform.SetParent(transform, false);
+
+            GameObject diamond = CreateVisualBox("BeaconDiamond", root.transform, Vector3.zero, new Vector3(1.1f, 1.1f, 1.1f), _objectiveBeaconMat);
+            diamond.transform.localRotation = Quaternion.Euler(35f, 45f, 35f);
+            CreateVisualBox("BeaconStem", root.transform, new Vector3(0f, -1.15f, 0f), new Vector3(0.26f, 1.3f, 0.26f), _objectiveBeaconMat);
+
+            _objectiveBeaconRoot = root;
+            _objectiveBeaconDiamond = diamond.transform;
         }
 
         private static void ApplyEntityVisualPose(AiEntity entity)
@@ -815,6 +1297,8 @@ namespace Blacktop.Unity.Runtime
         {
             if (_aiStreetProfile == null)
                 _aiStreetProfile = PhysicsProfilePresets.CreatePrototypeStreetAction();
+            if (_aiCompetitiveProfile == null)
+                _aiCompetitiveProfile = PhysicsProfilePresets.CreatePrototypeCompetitive();
 
             if (_policeSpec == null)
             {
@@ -824,6 +1308,8 @@ namespace Blacktop.Unity.Runtime
                 _convoySetup = CreateScaledSetup(massRatio: 3200.0 / 1420.0, finalDrive: 3.90);
                 _escortSpec = CreateEscortSuvSpec();
                 _escortSetup = CreateScaledSetup(massRatio: 2100.0 / 1420.0);
+                _raceRivalSpec = CreateRaceRivalSpec();
+                _raceRivalSetup = PrototypeVehicleCatalog.CreateBaselineSetup();
             }
 
             if (_materialsBuilt)
@@ -837,11 +1323,23 @@ namespace Blacktop.Unity.Runtime
             _convoyGoldMat = TrackMaterial(CreateLitMaterial("ConvoyGoldMat", new Color(0.88f, 0.68f, 0.18f)));
             _escortCharcoalMat = TrackMaterial(CreateLitMaterial("EscortCharcoalMat", new Color(0.14f, 0.15f, 0.17f)));
             _escortAccentMat = TrackMaterial(CreateLitMaterial("EscortAccentMat", new Color(0.75f, 0.52f, 0.16f)));
+            _raceRivalBodyMats = new[]
+            {
+                TrackMaterial(CreateLitMaterial("RivalCrimsonMat", new Color(0.84f, 0.14f, 0.18f))),
+                TrackMaterial(CreateLitMaterial("RivalEmeraldMat", new Color(0.12f, 0.68f, 0.36f))),
+                TrackMaterial(CreateLitMaterial("RivalAmberMat", new Color(0.90f, 0.58f, 0.10f))),
+                TrackMaterial(CreateLitMaterial("RivalVioletMat", new Color(0.54f, 0.22f, 0.82f)))
+            };
             _cabinGlassMat = TrackMaterial(CreateLitMaterial("AiCabinGlassMat", new Color(0.06f, 0.08f, 0.10f)));
             _bumperSteelMat = TrackMaterial(CreateLitMaterial("AiBumperSteelMat", new Color(0.24f, 0.26f, 0.29f)));
             _tailLightMat = TrackMaterial(CreateUnlitMaterial("AiTailLightMat", new Color(0.85f, 0.12f, 0.10f)));
             _tireMat = TrackMaterial(CreateLitMaterial("AiTireMat", new Color(0.11f, 0.11f, 0.12f)));
             _rimMat = TrackMaterial(CreateLitMaterial("AiRimMat", new Color(0.78f, 0.80f, 0.84f)));
+            _gateIdleMat = TrackMaterial(CreateUnlitMaterial("GateIdleMat", new Color(0.20f, 0.38f, 0.54f)));
+            _gateActiveMat = TrackMaterial(CreateUnlitMaterial("GateActiveMat", new Color(0.16f, 1.0f, 0.52f)));
+            _gateStartIdleMat = TrackMaterial(CreateUnlitMaterial("GateStartIdleMat", new Color(0.86f, 0.86f, 0.90f)));
+            _gateStartActiveMat = TrackMaterial(CreateUnlitMaterial("GateStartActiveMat", new Color(1.0f, 0.84f, 0.14f)));
+            _objectiveBeaconMat = TrackMaterial(CreateUnlitMaterial("ObjectiveBeaconMat", new Color(1.0f, 0.84f, 0.14f)));
             _materialsBuilt = true;
         }
 
@@ -854,12 +1352,16 @@ namespace Blacktop.Unity.Runtime
 
         private GameObject BuildPoliceCruiserVisual(
             string name,
+            VehicleSimulation sim,
             out Transform chassisRoot,
             out Transform wFl,
             out Transform wFr,
             out Transform wRl,
-            out Transform wRr)
+            out Transform wRr,
+            out VehicleDamageVisualController damageVisuals,
+            out List<Mesh> createdMeshes)
         {
+            createdMeshes = new List<Mesh>(4);
             GameObject root = new GameObject(name);
             root.layer = IgnoreRaycastLayer;
             root.transform.SetParent(transform, false);
@@ -869,12 +1371,16 @@ namespace Blacktop.Unity.Runtime
             chassis.transform.SetParent(root.transform, false);
             chassisRoot = chassis.transform;
 
-            // Classic black-and-white interceptor cruiser
-            CreateVisualBox("LowerBodyBlack", chassisRoot, new Vector3(0f, 0.08f, 0f), new Vector3(1.86f, 0.56f, 4.54f), _policeBlackMat);
-            CreateVisualBox("DoorsWhite", chassisRoot, new Vector3(0f, 0.12f, -0.05f), new Vector3(1.89f, 0.44f, 1.95f), _policeWhiteMat);
-            CreateVisualBox("RoofWhite", chassisRoot, new Vector3(0f, 0.78f, -0.20f), new Vector3(1.44f, 0.08f, 1.85f), _policeWhiteMat);
-            CreateVisualBox("CabinGlass", chassisRoot, new Vector3(0f, 0.54f, -0.18f), new Vector3(1.46f, 0.42f, 2.02f), _cabinGlassMat);
-            CreateVisualBox("Pushbar", chassisRoot, new Vector3(0f, -0.04f, 2.34f), new Vector3(1.42f, 0.34f, 0.18f), _bumperSteelMat);
+            // Classic black-and-white interceptor cruiser with subdivided deformable body meshes
+            CreateSubdividedVisualBox("LowerBodyBlack", chassisRoot, new Vector3(0f, 0.08f, 0f), new Vector3(1.86f, 0.56f, 4.54f), 4, 2, 8, _policeBlackMat, createdMeshes, out MeshFilter bodyMf);
+            CreateSubdividedVisualBox("RoofWhite", chassisRoot, new Vector3(0f, 0.78f, -0.20f), new Vector3(1.44f, 0.08f, 1.85f), 3, 1, 4, _policeWhiteMat, createdMeshes, out MeshFilter roofMf);
+            CreateSubdividedVisualBox("CabinGlass", chassisRoot, new Vector3(0f, 0.54f, -0.18f), new Vector3(1.46f, 0.42f, 2.02f), 3, 2, 4, _cabinGlassMat, createdMeshes, out MeshFilter cabinMf);
+
+            GameObject leftDoor = CreateVisualBox("DoorLeftWhite", chassisRoot, new Vector3(-0.92f, 0.12f, -0.05f), new Vector3(0.06f, 0.44f, 1.90f), _policeWhiteMat);
+            GameObject rightDoor = CreateVisualBox("DoorRightWhite", chassisRoot, new Vector3(0.92f, 0.12f, -0.05f), new Vector3(0.06f, 0.44f, 1.90f), _policeWhiteMat);
+            GameObject hoodPanel = CreateVisualBox("HoodPanel", chassisRoot, new Vector3(0f, 0.38f, 1.32f), new Vector3(1.52f, 0.06f, 1.38f), _policeBlackMat);
+            GameObject frontBumper = CreateVisualBox("Pushbar", chassisRoot, new Vector3(0f, -0.04f, 2.34f), new Vector3(1.42f, 0.34f, 0.18f), _bumperSteelMat);
+            GameObject rearSpoiler = CreateVisualBox("RearDeckLip", chassisRoot, new Vector3(0f, 0.40f, -2.14f), new Vector3(1.56f, 0.06f, 0.22f), _bumperSteelMat);
             CreateVisualBox("TailLights", chassisRoot, new Vector3(0f, 0.20f, -2.28f), new Vector3(1.56f, 0.11f, 0.05f), _tailLightMat);
 
             // Roof lightbar (flashing red/blue)
@@ -886,17 +1392,37 @@ namespace Blacktop.Unity.Runtime
             wFr = BuildWheelVisual("Wheel_FR", root.transform, tireDiam: 0.67f, tireWidth: 0.13f);
             wRl = BuildWheelVisual("Wheel_RL", root.transform, tireDiam: 0.67f, tireWidth: 0.13f);
             wRr = BuildWheelVisual("Wheel_RR", root.transform, tireDiam: 0.67f, tireWidth: 0.13f);
+
+            damageVisuals = AttachAndBindDamageVisuals(
+                root,
+                chassisRoot,
+                sim,
+                new[] { bodyMf, roofMf, cabinMf },
+                frontBumper,
+                hoodPanel,
+                rearSpoiler,
+                leftDoor,
+                rightDoor,
+                wFl,
+                wFr,
+                wRl,
+                wRr);
+
             return root;
         }
 
         private GameObject BuildConvoyVanVisual(
             string name,
+            VehicleSimulation sim,
             out Transform chassisRoot,
             out Transform wFl,
             out Transform wFr,
             out Transform wRl,
-            out Transform wRr)
+            out Transform wRr,
+            out VehicleDamageVisualController damageVisuals,
+            out List<Mesh> createdMeshes)
         {
+            createdMeshes = new List<Mesh>(4);
             GameObject root = new GameObject(name);
             root.layer = IgnoreRaycastLayer;
             root.transform.SetParent(transform, false);
@@ -907,29 +1433,54 @@ namespace Blacktop.Unity.Runtime
             chassisRoot = chassis.transform;
 
             // Dark-steel armored bank/convoy truck with gold security stripe
-            CreateVisualBox("ArmoredHull", chassisRoot, new Vector3(0f, 0.52f, -0.45f), new Vector3(2.14f, 1.52f, 4.30f), _convoySteelMat);
-            CreateVisualBox("ArmoredCab", chassisRoot, new Vector3(0f, 0.34f, 2.05f), new Vector3(2.04f, 1.12f, 1.35f), _convoySteelMat);
+            CreateSubdividedVisualBox("ArmoredHull", chassisRoot, new Vector3(0f, 0.52f, -0.45f), new Vector3(2.14f, 1.52f, 4.30f), 4, 3, 8, _convoySteelMat, createdMeshes, out MeshFilter hullMf);
+            CreateSubdividedVisualBox("ArmoredCab", chassisRoot, new Vector3(0f, 0.34f, 2.05f), new Vector3(2.04f, 1.12f, 1.35f), 4, 2, 4, _convoySteelMat, createdMeshes, out MeshFilter cabMf);
             CreateVisualBox("Windshield", chassisRoot, new Vector3(0f, 0.62f, 2.62f), new Vector3(1.78f, 0.42f, 0.28f), _cabinGlassMat);
             CreateVisualBox("GoldSideStripe", chassisRoot, new Vector3(0f, 0.42f, -0.10f), new Vector3(2.18f, 0.24f, 4.95f), _convoyGoldMat);
             CreateVisualBox("GoldRoofBeacon", chassisRoot, new Vector3(0f, 1.32f, 1.25f), new Vector3(0.95f, 0.12f, 0.45f), _convoyGoldMat);
-            CreateVisualBox("HeavyRamBumper", chassisRoot, new Vector3(0f, -0.05f, 2.82f), new Vector3(2.16f, 0.38f, 0.24f), _bumperSteelMat);
+
+            GameObject leftDoor = CreateVisualBox("CabDoorLeft", chassisRoot, new Vector3(-1.03f, 0.30f, 1.95f), new Vector3(0.06f, 0.88f, 1.05f), _convoySteelMat);
+            GameObject rightDoor = CreateVisualBox("CabDoorRight", chassisRoot, new Vector3(1.03f, 0.30f, 1.95f), new Vector3(0.06f, 0.88f, 1.05f), _convoySteelMat);
+            GameObject hoodPanel = CreateVisualBox("CabHood", chassisRoot, new Vector3(0f, 0.92f, 2.05f), new Vector3(1.78f, 0.08f, 1.05f), _convoyGoldMat);
+            GameObject frontBumper = CreateVisualBox("HeavyRamBumper", chassisRoot, new Vector3(0f, -0.05f, 2.82f), new Vector3(2.16f, 0.38f, 0.24f), _bumperSteelMat);
+            GameObject rearSpoiler = CreateVisualBox("RearRoofTrim", chassisRoot, new Vector3(0f, 1.30f, -2.52f), new Vector3(2.04f, 0.10f, 0.20f), _bumperSteelMat);
             CreateVisualBox("TailLights", chassisRoot, new Vector3(0f, 0.18f, -2.62f), new Vector3(1.86f, 0.14f, 0.06f), _tailLightMat);
 
             wFl = BuildWheelVisual("Wheel_FL", root.transform, tireDiam: 0.76f, tireWidth: 0.16f);
             wFr = BuildWheelVisual("Wheel_FR", root.transform, tireDiam: 0.76f, tireWidth: 0.16f);
             wRl = BuildWheelVisual("Wheel_RL", root.transform, tireDiam: 0.76f, tireWidth: 0.16f);
             wRr = BuildWheelVisual("Wheel_RR", root.transform, tireDiam: 0.76f, tireWidth: 0.16f);
+
+            damageVisuals = AttachAndBindDamageVisuals(
+                root,
+                chassisRoot,
+                sim,
+                new[] { hullMf, cabMf },
+                frontBumper,
+                hoodPanel,
+                rearSpoiler,
+                leftDoor,
+                rightDoor,
+                wFl,
+                wFr,
+                wRl,
+                wRr);
+
             return root;
         }
 
         private GameObject BuildEscortSuvVisual(
             string name,
+            VehicleSimulation sim,
             out Transform chassisRoot,
             out Transform wFl,
             out Transform wFr,
             out Transform wRl,
-            out Transform wRr)
+            out Transform wRr,
+            out VehicleDamageVisualController damageVisuals,
+            out List<Mesh> createdMeshes)
         {
+            createdMeshes = new List<Mesh>(4);
             GameObject root = new GameObject(name);
             root.layer = IgnoreRaycastLayer;
             root.transform.SetParent(transform, false);
@@ -939,17 +1490,158 @@ namespace Blacktop.Unity.Runtime
             chassis.transform.SetParent(root.transform, false);
             chassisRoot = chassis.transform;
 
-            CreateVisualBox("SuvLowerBody", chassisRoot, new Vector3(0f, 0.14f, 0f), new Vector3(1.94f, 0.68f, 4.72f), _escortCharcoalMat);
-            CreateVisualBox("SuvWagonRoof", chassisRoot, new Vector3(0f, 0.72f, -0.42f), new Vector3(1.66f, 0.56f, 2.65f), _cabinGlassMat);
+            CreateSubdividedVisualBox("SuvLowerBody", chassisRoot, new Vector3(0f, 0.14f, 0f), new Vector3(1.94f, 0.68f, 4.72f), 4, 2, 8, _escortCharcoalMat, createdMeshes, out MeshFilter bodyMf);
+            CreateSubdividedVisualBox("SuvWagonRoof", chassisRoot, new Vector3(0f, 0.72f, -0.42f), new Vector3(1.66f, 0.56f, 2.65f), 3, 2, 5, _cabinGlassMat, createdMeshes, out MeshFilter cabinMf);
             CreateVisualBox("SuvRoofTrim", chassisRoot, new Vector3(0f, 1.02f, -0.42f), new Vector3(1.68f, 0.08f, 2.58f), _escortAccentMat);
-            CreateVisualBox("SuvBullbar", chassisRoot, new Vector3(0f, 0.02f, 2.42f), new Vector3(1.64f, 0.34f, 0.20f), _bumperSteelMat);
+
+            GameObject leftDoor = CreateVisualBox("SuvDoorLeft", chassisRoot, new Vector3(-0.98f, 0.16f, -0.10f), new Vector3(0.06f, 0.54f, 1.95f), _escortCharcoalMat);
+            GameObject rightDoor = CreateVisualBox("SuvDoorRight", chassisRoot, new Vector3(0.98f, 0.16f, -0.10f), new Vector3(0.06f, 0.54f, 1.95f), _escortCharcoalMat);
+            GameObject hoodPanel = CreateVisualBox("SuvHoodPanel", chassisRoot, new Vector3(0f, 0.50f, 1.48f), new Vector3(1.62f, 0.06f, 1.38f), _escortAccentMat);
+            GameObject frontBumper = CreateVisualBox("SuvBullbar", chassisRoot, new Vector3(0f, 0.02f, 2.42f), new Vector3(1.64f, 0.34f, 0.20f), _bumperSteelMat);
+            GameObject rearSpoiler = CreateVisualBox("SuvRearWing", chassisRoot, new Vector3(0f, 1.04f, -1.86f), new Vector3(1.62f, 0.08f, 0.24f), _escortAccentMat);
             CreateVisualBox("TailLights", chassisRoot, new Vector3(0f, 0.24f, -2.37f), new Vector3(1.64f, 0.12f, 0.05f), _tailLightMat);
 
             wFl = BuildWheelVisual("Wheel_FL", root.transform, tireDiam: 0.72f, tireWidth: 0.15f);
             wFr = BuildWheelVisual("Wheel_FR", root.transform, tireDiam: 0.72f, tireWidth: 0.15f);
             wRl = BuildWheelVisual("Wheel_RL", root.transform, tireDiam: 0.72f, tireWidth: 0.15f);
             wRr = BuildWheelVisual("Wheel_RR", root.transform, tireDiam: 0.72f, tireWidth: 0.15f);
+
+            damageVisuals = AttachAndBindDamageVisuals(
+                root,
+                chassisRoot,
+                sim,
+                new[] { bodyMf, cabinMf },
+                frontBumper,
+                hoodPanel,
+                rearSpoiler,
+                leftDoor,
+                rightDoor,
+                wFl,
+                wFr,
+                wRl,
+                wRr);
+
             return root;
+        }
+
+        private GameObject BuildRaceRivalVisual(
+            string name,
+            VehicleSimulation sim,
+            Material bodyMat,
+            out Transform chassisRoot,
+            out Transform wFl,
+            out Transform wFr,
+            out Transform wRl,
+            out Transform wRr,
+            out VehicleDamageVisualController damageVisuals,
+            out List<Mesh> createdMeshes)
+        {
+            createdMeshes = new List<Mesh>(4);
+            GameObject root = new GameObject(name);
+            root.layer = IgnoreRaycastLayer;
+            root.transform.SetParent(transform, false);
+
+            GameObject chassis = new GameObject("ChassisVisual");
+            chassis.layer = IgnoreRaycastLayer;
+            chassis.transform.SetParent(root.transform, false);
+            chassisRoot = chassis.transform;
+
+            CreateSubdividedVisualBox("RivalLowerBody", chassisRoot, new Vector3(0f, 0.08f, 0f), new Vector3(1.82f, 0.54f, 4.44f), 4, 2, 8, bodyMat, createdMeshes, out MeshFilter bodyMf);
+            CreateSubdividedVisualBox("RivalCabinGlass", chassisRoot, new Vector3(0f, 0.54f, -0.18f), new Vector3(1.48f, 0.44f, 2.04f), 3, 2, 4, _cabinGlassMat, createdMeshes, out MeshFilter cabinMf);
+
+            GameObject leftDoor = CreateVisualBox("RivalDoorLeft", chassisRoot, new Vector3(-0.92f, 0.10f, -0.04f), new Vector3(0.06f, 0.42f, 1.78f), bodyMat);
+            GameObject rightDoor = CreateVisualBox("RivalDoorRight", chassisRoot, new Vector3(0.92f, 0.10f, -0.04f), new Vector3(0.06f, 0.42f, 1.78f), bodyMat);
+            GameObject hoodPanel = CreateVisualBox("RivalHoodPanel", chassisRoot, new Vector3(0f, 0.36f, 1.28f), new Vector3(1.48f, 0.05f, 1.32f), bodyMat);
+            GameObject frontBumper = CreateVisualBox("RivalFrontSplitter", chassisRoot, new Vector3(0f, -0.15f, 2.18f), new Vector3(1.84f, 0.10f, 0.26f), _bumperSteelMat);
+            GameObject rearSpoiler = CreateVisualBox("RivalRearSpoiler", chassisRoot, new Vector3(0f, 0.54f, -2.06f), new Vector3(1.68f, 0.07f, 0.30f), _bumperSteelMat);
+            CreateVisualBox("TailLights", chassisRoot, new Vector3(0f, 0.22f, -2.23f), new Vector3(1.56f, 0.10f, 0.05f), _tailLightMat);
+
+            wFl = BuildWheelVisual("Wheel_FL", root.transform, tireDiam: 0.67f, tireWidth: 0.13f);
+            wFr = BuildWheelVisual("Wheel_FR", root.transform, tireDiam: 0.67f, tireWidth: 0.13f);
+            wRl = BuildWheelVisual("Wheel_RL", root.transform, tireDiam: 0.67f, tireWidth: 0.13f);
+            wRr = BuildWheelVisual("Wheel_RR", root.transform, tireDiam: 0.67f, tireWidth: 0.13f);
+
+            damageVisuals = AttachAndBindDamageVisuals(
+                root,
+                chassisRoot,
+                sim,
+                new[] { bodyMf, cabinMf },
+                frontBumper,
+                hoodPanel,
+                rearSpoiler,
+                leftDoor,
+                rightDoor,
+                wFl,
+                wFr,
+                wRl,
+                wRr);
+
+            return root;
+        }
+
+        private static VehicleDamageVisualController AttachAndBindDamageVisuals(
+            GameObject root,
+            Transform chassisRoot,
+            VehicleSimulation sim,
+            MeshFilter[] deformableMeshes,
+            GameObject frontBumper,
+            GameObject hoodPanel,
+            GameObject rearSpoiler,
+            GameObject leftDoor,
+            GameObject rightDoor,
+            Transform wFl,
+            Transform wFr,
+            Transform wRl,
+            Transform wRr)
+        {
+            VehicleDamageVisualController dmgCtrl = root.AddComponent<VehicleDamageVisualController>();
+            VehicleSimulation capturedSim = sim;
+            dmgCtrl.Bind(
+                () => capturedSim,
+                chassisRoot,
+                deformableMeshes,
+                frontBumper,
+                hoodPanel,
+                rearSpoiler,
+                leftDoor,
+                rightDoor,
+                wFl,
+                wFr,
+                wRl,
+                wRr);
+            return dmgCtrl;
+        }
+
+        private static GameObject CreateSubdividedVisualBox(
+            string name,
+            Transform parent,
+            Vector3 localPos,
+            Vector3 size,
+            int segX,
+            int segY,
+            int segZ,
+            Material mat,
+            List<Mesh> createdMeshes,
+            out MeshFilter meshFilter)
+        {
+            GameObject box = new GameObject(name);
+            box.layer = IgnoreRaycastLayer;
+            box.transform.SetParent(parent, false);
+            box.transform.localPosition = localPos;
+            box.transform.localRotation = Quaternion.identity;
+            box.transform.localScale = Vector3.one;
+
+            Mesh mesh = VehicleDamageVisualController.CreateSubdividedBoxMesh(size, segX, segY, segZ);
+            if (createdMeshes != null && mesh != null)
+                createdMeshes.Add(mesh);
+
+            meshFilter = box.AddComponent<MeshFilter>();
+            meshFilter.sharedMesh = mesh;
+            MeshRenderer mr = box.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = mat;
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
+            mr.receiveShadows = true;
+            return box;
         }
 
         private Transform BuildWheelVisual(string name, Transform parent, float tireDiam, float tireWidth)
@@ -1130,6 +1822,9 @@ namespace Blacktop.Unity.Runtime
                 baseTireFrictionMu: 1.24,
                 tireLoadSensitivity: 0.13,
                 nominalCornerLoadNewton: 5150.0);
+
+        private static VehicleSpec CreateRaceRivalSpec() =>
+            PrototypeVehicleCatalog.CreateEarly2000sTurboCoupeSpec();
 
         private static VehicleSetup CreateScaledSetup(double massRatio, double finalDrive = 3.69) =>
             new VehicleSetup(

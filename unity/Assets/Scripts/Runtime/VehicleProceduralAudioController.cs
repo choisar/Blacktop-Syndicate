@@ -40,6 +40,9 @@ namespace Blacktop.Unity.Runtime
         private volatile float _sirenLevel01;
         private volatile bool _warningBeepActive;
         private volatile int _harpoonSnapCounter;
+        private volatile float _engineDamage01;
+        private volatile int _partDetachCounter;
+        private volatile bool _isWrecked;
 
         // ---- Audio-thread -> main-thread meters ----
         private volatile float _engineLevel;
@@ -60,13 +63,17 @@ namespace Blacktop.Unity.Runtime
         // ---- Audio-thread private DSP state ----
         private float _rpmS = 900f, _loadS, _speedS, _throttleS, _frontS, _rearS, _nitroS, _groundS = 1f, _masterS, _gateS = 1f;
         private float _harpoonTensionS, _winchS, _sirenS, _warnS;
+        private float _engineDamageS, _combustionS = 1f;
         private float _phase, _phaseSub, _phaseWhine, _phaseSquealF, _phaseSquealR, _phaseWobble, _phaseLimiter, _phaseFlutter;
         private float _phaseWinch, _phaseHarpoon, _phaseSiren, _phaseSirenLfo, _phaseWarn, _phaseWarnGate;
-        private float _dipEnv, _blowEnv, _blipEnv, _shiftMeterEnv, _impactEnv, _snapEnv;
+        private float _phaseMisfire, _phaseCrunchA, _phaseCrunchB;
+        private float _dipEnv, _blowEnv, _blipEnv, _shiftMeterEnv, _impactEnv, _snapEnv, _crunchEnv;
         private int _lastShiftSeen;
         private bool _shiftInit;
         private int _lastSnapSeen;
         private bool _snapInit;
+        private int _lastPartDetachSeen;
+        private bool _partDetachInit;
         private uint _rng = 2463534242u;
         private float _lpIntake, _lpRumble, _lpWind, _lpNitro, _lpImpact;
         private float _impactCooldownRemaining;
@@ -75,6 +82,7 @@ namespace Blacktop.Unity.Runtime
         private float _svfHissLow, _svfHissBand;
         private float _svfExhaustLow, _svfExhaustBand;
         private float _svfTurboLow, _svfTurboBand;
+        private float _svfCrunchLow, _svfCrunchBand;
         private float _phaseBurble;
 
         private void Awake()
@@ -166,6 +174,9 @@ namespace Blacktop.Unity.Runtime
             _rearSlip = Mathf.Clamp01(Mathf.Max(rl, rr));
             _grounded = s.FrontLeft.IsGrounded || s.FrontRight.IsGrounded || s.RearLeft.IsGrounded || s.RearRight.IsGrounded;
             _collisionImpulse = (float)s.LastCollisionImpulseNewtonSec;
+            _engineDamage01 = (float)s.Damage.EngineDamage;
+            _partDetachCounter = s.Damage.PartDetachmentEventCounter;
+            _isWrecked = s.Damage.IsWrecked;
         }
 
         // ------------------------------------------------------------------------------------
@@ -198,6 +209,9 @@ namespace Blacktop.Unity.Runtime
             float tSiren = _sirenLevel01;
             float tWarn = _warningBeepActive ? 1f : 0f;
             int snapCounter = _harpoonSnapCounter;
+            float tEngineDamage = Mathf.Clamp01(_engineDamage01);
+            int partDetachCounter = _partDetachCounter;
+            bool isWrecked = _isWrecked;
 
             if (!_shiftInit)
             {
@@ -226,7 +240,21 @@ namespace Blacktop.Unity.Runtime
                 _snapEnv = 1f;
             }
 
+            if (!_partDetachInit)
+            {
+                _lastPartDetachSeen = partDetachCounter;
+                _partDetachInit = true;
+            }
+            else if (partDetachCounter != _lastPartDetachSeen)
+            {
+                bool incremented = partDetachCounter > _lastPartDetachSeen;
+                _lastPartDetachSeen = partDetachCounter;
+                if (incremented)
+                    _crunchEnv = 1f;
+            }
+
             float aFast = Coef(0.004f, invSr);
+            float aCombustion = Coef(0.002f, invSr);
             float aRpm = Coef(0.035f, invSr);
             float aLoad = Coef(0.07f, invSr);
             float aSpeed = Coef(0.12f, invSr);
@@ -241,6 +269,7 @@ namespace Blacktop.Unity.Runtime
             float meterDecay = Mathf.Exp(-invSr / 0.25f);
             float impactDecay = Mathf.Exp(-invSr / 0.14f);
             float snapDecay = Mathf.Exp(-invSr / 0.08f);
+            float crunchDecay = Mathf.Exp(-invSr / 0.19f);
 
             int frames = data.Length / channels;
             float impulseNow = _collisionImpulse;
@@ -271,6 +300,9 @@ namespace Blacktop.Unity.Runtime
                 _winchS += (tWinch - _winchS) * aLoad;
                 _sirenS += (tSiren - _sirenS) * aLoad;
                 _warnS += (tWarn - _warnS) * aFast;
+                _engineDamageS += (tEngineDamage - _engineDamageS) * aLoad;
+                _combustionS += ((isWrecked ? 0f : 1f) - _combustionS) * aCombustion;
+                if (isWrecked && _combustionS < 0.0005f) _combustionS = 0f;
 
                 _dipEnv *= dipDecay;
                 _blowEnv *= blowDecay;
@@ -278,12 +310,27 @@ namespace Blacktop.Unity.Runtime
                 _shiftMeterEnv *= meterDecay;
                 _impactEnv *= impactDecay;
                 _snapEnv *= snapDecay;
+                _crunchEnv *= crunchDecay;
 
                 float noise = NextNoise();
 
                 // ---------------- Engine ----------------
                 float rpmNorm = Mathf.Clamp01(_rpmS / redline);
-                float f0 = _rpmS / 60f * 3f * (1f + 0.10f * _blipEnv);
+                float dmgSev = _engineDamageS > 0.45f ? Mathf.Clamp01((_engineDamageS - 0.45f) / 0.55f) : 0f;
+                float misfireGate = 1f;
+                float sputterPop = 0f;
+                float misfireWindow = 0f;
+                if (tEngineDamage > 0.45f && dmgSev > 0.001f && !isWrecked)
+                {
+                    _phaseMisfire += (7.5f + 13.5f * rpmNorm) * invSr;
+                    if (_phaseMisfire >= 1f) _phaseMisfire -= 1f;
+                    misfireWindow = (_phaseMisfire < (0.18f + 0.24f * dmgSev) || (_phaseMisfire > 0.62f && _phaseMisfire < (0.68f + 0.12f * dmgSev))) ? 1f : 0f;
+                    misfireGate = 1f - misfireWindow * (0.78f * dmgSev);
+                    if (_phaseMisfire < 0.05f || (_phaseMisfire > 0.62f && _phaseMisfire < 0.66f))
+                        sputterPop = _lpIntake * dmgSev * 0.24f;
+                }
+
+                float f0 = _rpmS / 60f * 3f * (1f + 0.10f * _blipEnv) * (1f - 0.06f * dmgSev * misfireWindow);
                 float inc = f0 * invSr;
                 _phase += inc; if (_phase >= 1f) _phase -= 1f;
                 _phaseSub += inc * 0.5f; if (_phaseSub >= 1f) _phaseSub -= 1f;
@@ -331,7 +378,7 @@ namespace Blacktop.Unity.Runtime
                 float turboSpool = Svf(ref _svfTurboLow, ref _svfTurboBand, noise, turboFreq, 0.16f, invSr)
                     * (_loadS * rpmNorm) * 0.035f;
 
-                float engine = engineBody + exhaustRes + overrunBurble + turboSpool;
+                float engine = (engineBody * misfireGate + exhaustRes * misfireGate + overrunBurble + turboSpool + sputterPop) * _combustionS;
 
                 // Gearbox whine by speed
                 float whine = 0f;
@@ -350,7 +397,7 @@ namespace Blacktop.Unity.Runtime
                 {
                     _lpNitro += (noise - _lpNitro) * 0.12f;
                     float hiss = Svf(ref _svfHissLow, ref _svfHissBand, noise, 3600f, 0.35f, invSr);
-                    nitro = (_lpNitro * 0.55f + hiss * 0.05f + Mathf.Sin(_phase * TwoPi * 0.5f) * 0.05f) * _nitroS;
+                    nitro = (_lpNitro * 0.55f + hiss * 0.05f + Mathf.Sin(_phase * TwoPi * 0.5f) * 0.05f) * _nitroS * _combustionS;
                 }
 
                 // Blow-off flutter after upshift
@@ -360,7 +407,7 @@ namespace Blacktop.Unity.Runtime
                     _phaseFlutter += 21f * invSr; if (_phaseFlutter >= 1f) _phaseFlutter -= 1f;
                     float flutter = 0.35f + 0.65f * Mathf.Max(0f, Mathf.Sin(_phaseFlutter * TwoPi));
                     float bo = Svf(ref _svfBlowLow, ref _svfBlowBand, noise, 2300f, 0.45f, invSr);
-                    blow = bo * flutter * _blowEnv * 0.30f;
+                    blow = bo * flutter * _blowEnv * 0.30f * _combustionS;
                 }
 
                 // ---------------- Tires ----------------
@@ -456,8 +503,19 @@ namespace Blacktop.Unity.Runtime
                     warningChirp = Mathf.Sin(_phaseWarn * TwoPi) * chirpGate * _warnS * 0.06f;
                 }
 
+                float crunchShatter = 0f;
+                if (_crunchEnv > 0.002f)
+                {
+                    _phaseCrunchA += 680f * invSr; if (_phaseCrunchA >= 1f) _phaseCrunchA -= 1f;
+                    _phaseCrunchB += 1190f * invSr; if (_phaseCrunchB >= 1f) _phaseCrunchB -= 1f;
+                    float metallicClang = (Mathf.Sin(_phaseCrunchA * TwoPi) * 0.55f + Mathf.Sin(_phaseCrunchB * TwoPi) * 0.45f)
+                        * (_crunchEnv * _crunchEnv);
+                    float shatterNoise = Svf(ref _svfCrunchLow, ref _svfCrunchBand, noise, 2900f, 0.28f, invSr);
+                    crunchShatter = (metallicClang * 0.34f + shatterNoise * 0.42f + noise * 0.16f) * _crunchEnv * 0.65f;
+                }
+
                 float tireSum = rumble + scrub + squeal;
-                float mix = engine + whine + nitro + blow + tireSum + wind + impactThud
+                float mix = engine + whine + nitro + blow + tireSum + wind + impactThud + crunchShatter
                     + winchHum + harpoonWhine + harpoonSnap + policeSiren + warningChirp;
 
                 float outS = Tanh(mix * _masterS * 1.1f);

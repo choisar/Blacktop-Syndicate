@@ -58,15 +58,19 @@ namespace Blacktop.Core.Physics
             IWorldCollisionQuery world,
             WheelDynamicState[] wheels,
             double steerInputNormalized,
-            double fixedDt)
+            double fixedDt,
+            int detachedWheelsMask4 = 0,
+            double steeringPullNormalized = 0.0,
+            double steeringAuthority = 1.0)
         {
             Vec3 chassisDown = -rb.Orientation.Up;
             Vec3 chassisUp = rb.Orientation.Up;
             double maxCastDist = setup.SuspensionRestLengthMeters + spec.WheelRadiusMeters;
             double maxSteerRad = spec.MaxSteerAngleDegrees * MathUtil.Deg2Rad;
 
+            double effectiveSteer = MathUtil.Clamp(steerInputNormalized * steeringAuthority + steeringPullNormalized, -1.0, 1.0);
             // Ackermann-like slight inside/outside steer geometry
-            double baseSteer = MathUtil.Clamp(steerInputNormalized, -1.0, 1.0) * maxSteerRad;
+            double baseSteer = effectiveSteer * maxSteerRad;
             wheels[0].SteerAngleRadians = baseSteer > 0.0 ? baseSteer * 0.94 : baseSteer * 1.06;
             wheels[1].SteerAngleRadians = baseSteer > 0.0 ? baseSteer * 1.06 : baseSteer * 0.94;
             wheels[2].SteerAngleRadians = 0.0;
@@ -82,6 +86,20 @@ namespace Blacktop.Core.Physics
                 Ray3 ray = new Ray3(mountWorld, chassisDown);
 
                 wheels[i].PreviousCompressionMeters = wheels[i].CompressionMeters;
+
+                if ((detachedWheelsMask4 & (1 << i)) != 0)
+                {
+                    wheels[i].IsGrounded = false;
+                    wheels[i].CompressionMeters = 0.0;
+                    wheels[i].CompressionVelocityMps = 0.0;
+                    wheels[i].NormalLoadNewton = 0.0;
+                    wheels[i].ContactPointWorld = mountWorld;
+                    wheels[i].ContactNormalWorld = Vec3.Up;
+                    wheels[i].WheelCenterWorld = mountWorld;
+                    wheels[i].SurfaceFrictionScale = 1.0;
+                    springDamperLoad[i] = 0.0;
+                    continue;
+                }
 
                 if (world.Raycast(ray, maxCastDist, out WorldRaycastHit hit))
                 {

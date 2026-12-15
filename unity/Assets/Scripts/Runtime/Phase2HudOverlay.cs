@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using Blacktop.Core.Diagnostics;
+using Blacktop.Core.Domain.GameFlow;
 using Blacktop.Core.Domain.Garage;
 using Blacktop.Core.Domain.Heist;
 using Blacktop.Core.Domain.Insurance;
@@ -46,6 +47,7 @@ namespace Blacktop.Unity.Runtime
         public VehicleSimulationBridge bridge;
         public VehicleGadgetController gadgetController;
         public Phase2DomainSessionController domainController;
+        public GameSessionFlowController flowController;
 
         private Phase2HudTab _activeTab = Phase2HudTab.None;
         private Phase2DomainSubTab _domainSubTab = Phase2DomainSubTab.Police;
@@ -65,6 +67,8 @@ namespace Blacktop.Unity.Runtime
         private GUIStyle _badgeStyle;
         private GUIStyle _smallStyle;
         private GUIStyle _subTabStyle;
+        private GUIStyle _miniDiagramLabelStyle;
+        private GUIStyle _miniWheelXStyle;
         private Phase2WorldEntitiesController _cachedWorldEntities;
 
         public Phase2HudTab ActiveTab => _activeTab;
@@ -144,7 +148,15 @@ namespace Blacktop.Unity.Runtime
                 gadgetController = GetComponent<VehicleGadgetController>();
             if (domainController == null)
                 domainController = GetComponent<Phase2DomainSessionController>();
+            if (flowController == null)
+                flowController = GetComponent<GameSessionFlowController>();
             _cachedWorldEntities = GetComponent<Phase2WorldEntitiesController>();
+        }
+
+        private void Start()
+        {
+            if (flowController == null)
+                flowController = GetComponent<GameSessionFlowController>();
         }
 
         private Phase2WorldEntitiesController ResolveWorldEntities()
@@ -237,6 +249,27 @@ namespace Blacktop.Unity.Runtime
                     padding = new RectOffset(4, 4, 2, 2)
                 };
             }
+
+            if (_miniDiagramLabelStyle == null)
+            {
+                _miniDiagramLabelStyle = new GUIStyle(GUI.skin.label)
+                {
+                    fontSize = 10,
+                    wordWrap = false,
+                    normal = { textColor = new Color(0.88f, 0.92f, 0.97f) }
+                };
+            }
+
+            if (_miniWheelXStyle == null)
+            {
+                _miniWheelXStyle = new GUIStyle(GUI.skin.label)
+                {
+                    fontSize = 11,
+                    fontStyle = FontStyle.Bold,
+                    alignment = TextAnchor.MiddleCenter,
+                    normal = { textColor = new Color(1.0f, 0.22f, 0.20f) }
+                };
+            }
         }
 
         private void OnGUI()
@@ -247,11 +280,136 @@ namespace Blacktop.Unity.Runtime
             EnsureStyles();
             CultureInfo inv = CultureInfo.InvariantCulture;
 
-            DrawBottomLeftDock(inv);
+            bool hideDock = flowController != null &&
+                (flowController.CurrentPhase == GameFlowPhase.GarageHub ||
+                 flowController.CurrentPhase == GameFlowPhase.ResultScreen);
+
+            if (!hideDock)
+                DrawBottomLeftDock(inv);
+
+            if (flowController == null ||
+                flowController.CurrentPhase == GameFlowPhase.ActiveRun ||
+                flowController.CurrentPhase == GameFlowPhase.Countdown)
+            {
+                DrawMiniDamageDiagram(inv);
+            }
+
             DrawTopCenterDynamicStrip(inv);
 
             if (_activeTab != Phase2HudTab.None)
                 DrawCenteredDrawer(inv);
+        }
+
+        private void DrawMiniDamageDiagram(CultureInfo inv)
+        {
+            const float w = 210f;
+            const float h = 92f;
+            const float x = 14f;
+            float y = Screen.height - 220f;
+
+            GUI.Box(new Rect(x, y, w, h), GUIContent.none, _cardStyle);
+
+            VehicleDamageSnapshot dmg = bridge.Simulation.DamageSnapshot;
+            float carCx = x + 38f;
+            float carCy = y + 48f;
+
+            // Body zones (top-down schematic: top = front, bottom = rear)
+            DrawZoneRect(new Rect(carCx - 14f, carCy - 30f, 28f, 9f), dmg.Front);
+            DrawZoneRect(new Rect(carCx - 14f, carCy + 21f, 28f, 9f), dmg.Rear);
+            DrawZoneRect(new Rect(carCx - 18f, carCy - 19f, 8f, 38f), dmg.Left);
+            DrawZoneRect(new Rect(carCx + 10f, carCy - 19f, 8f, 38f), dmg.Right);
+            DrawZoneRect(new Rect(carCx - 8f, carCy - 16f, 16f, 16f), dmg.EngineDamage);
+            DrawZoneRect(new Rect(carCx - 8f, carCy + 2f, 16f, 16f), System.Math.Max(dmg.Roof, dmg.OverallDamageNormalized * 0.6));
+
+            // 4 wheels (FL, FR, RL, RR)
+            DrawMiniWheel(new Rect(carCx - 27f, carCy - 24f, 7f, 14f), dmg.WheelFLDamage, dmg.IsWheelDetached(WheelIndex.FrontLeft));
+            DrawMiniWheel(new Rect(carCx + 20f, carCy - 24f, 7f, 14f), dmg.WheelFRDamage, dmg.IsWheelDetached(WheelIndex.FrontRight));
+            DrawMiniWheel(new Rect(carCx - 27f, carCy + 10f, 7f, 14f), dmg.WheelRLDamage, dmg.IsWheelDetached(WheelIndex.RearLeft));
+            DrawMiniWheel(new Rect(carCx + 20f, carCy + 10f, 7f, 14f), dmg.WheelRRDamage, dmg.IsWheelDetached(WheelIndex.RearRight));
+
+            int hpPct = dmg.IsWrecked
+                ? 0
+                : Mathf.Clamp(Mathf.RoundToInt((1f - Mathf.Clamp01((float)dmg.OverallDamageNormalized)) * 100f), 0, 100);
+
+            Color prev = GUI.color;
+            GUI.color = dmg.IsWrecked ? new Color(1.0f, 0.22f, 0.20f) : DamageRampColor(dmg.OverallDamageNormalized);
+            string hpText = dmg.IsWrecked
+                ? "HP 0% WRECKED"
+                : string.Format(inv, "HP {0}%", hpPct);
+            GUI.Label(new Rect(x + 74f, y + 6f, 130f, 18f), hpText, _badgeStyle);
+            GUI.color = prev;
+
+            int frontPct = Mathf.RoundToInt((float)dmg.Front * 100f);
+            int rearPct = Mathf.RoundToInt((float)dmg.Rear * 100f);
+            int leftPct = Mathf.RoundToInt((float)dmg.Left * 100f);
+            int rightPct = Mathf.RoundToInt((float)dmg.Right * 100f);
+            int engPct = Mathf.RoundToInt((float)dmg.EngineDamage * 100f);
+
+            int detachedWheels = 0;
+            if (dmg.IsWheelDetached(WheelIndex.FrontLeft)) detachedWheels++;
+            if (dmg.IsWheelDetached(WheelIndex.FrontRight)) detachedWheels++;
+            if (dmg.IsWheelDetached(WheelIndex.RearLeft)) detachedWheels++;
+            if (dmg.IsWheelDetached(WheelIndex.RearRight)) detachedWheels++;
+
+            int detachedBodyParts = 0;
+            if (dmg.IsPartDetached(DetachablePartKind.FrontBumper)) detachedBodyParts++;
+            if (dmg.IsPartDetached(DetachablePartKind.Hood)) detachedBodyParts++;
+            if (dmg.IsPartDetached(DetachablePartKind.RearSpoiler)) detachedBodyParts++;
+            if (dmg.IsPartDetached(DetachablePartKind.LeftDoor)) detachedBodyParts++;
+            if (dmg.IsPartDetached(DetachablePartKind.RightDoor)) detachedBodyParts++;
+
+            float col1 = x + 74f;
+            float col2 = x + 139f;
+            GUI.Label(new Rect(col1, y + 26f, 64f, 15f), string.Format(inv, "FRONT {0}%", frontPct), _miniDiagramLabelStyle);
+            GUI.Label(new Rect(col2, y + 26f, 64f, 15f), string.Format(inv, "REAR {0}%", rearPct), _miniDiagramLabelStyle);
+            GUI.Label(new Rect(col1, y + 41f, 64f, 15f), string.Format(inv, "LEFT  {0}%", leftPct), _miniDiagramLabelStyle);
+            GUI.Label(new Rect(col2, y + 41f, 64f, 15f), string.Format(inv, "RIGHT {0}%", rightPct), _miniDiagramLabelStyle);
+            GUI.Label(new Rect(col1, y + 56f, 64f, 15f), string.Format(inv, "ENG   {0}%", engPct), _miniDiagramLabelStyle);
+            GUI.Label(new Rect(col2, y + 56f, 64f, 15f), string.Format(inv, "WHL {0}/4", 4 - detachedWheels), _miniDiagramLabelStyle);
+
+            string partsText = detachedBodyParts == 0 && detachedWheels == 0
+                ? "CHASSIS INTACT"
+                : string.Format(inv, "LOST: {0} PART(S)", detachedBodyParts + detachedWheels);
+            GUI.color = detachedBodyParts + detachedWheels > 0 ? new Color(1.0f, 0.62f, 0.24f) : new Color(0.65f, 0.90f, 0.72f);
+            GUI.Label(new Rect(col1, y + 71f, 130f, 15f), partsText, _miniDiagramLabelStyle);
+            GUI.color = prev;
+        }
+
+        private void DrawZoneRect(Rect rect, double damage01)
+        {
+            Color prev = GUI.color;
+            GUI.color = DamageRampColor(damage01);
+            GUI.DrawTexture(rect, _whiteTex);
+            GUI.color = prev;
+        }
+
+        private void DrawMiniWheel(Rect rect, double damage01, bool detached)
+        {
+            Color prev = GUI.color;
+            if (detached)
+            {
+                GUI.color = new Color(0.14f, 0.14f, 0.16f, 0.95f);
+                GUI.DrawTexture(rect, _whiteTex);
+                GUI.color = prev;
+                GUI.Label(new Rect(rect.x - 3f, rect.y - 1f, rect.width + 6f, rect.height + 2f), "X", _miniWheelXStyle);
+            }
+            else
+            {
+                GUI.color = DamageRampColor(damage01);
+                GUI.DrawTexture(rect, _whiteTex);
+                GUI.color = prev;
+            }
+        }
+
+        private static Color DamageRampColor(double damage01)
+        {
+            if (damage01 < 0.25)
+                return new Color(0.24f, 0.90f, 0.42f);
+            if (damage01 < 0.50)
+                return new Color(0.96f, 0.86f, 0.20f);
+            if (damage01 < 0.78)
+                return new Color(1.00f, 0.54f, 0.16f);
+            return new Color(0.96f, 0.22f, 0.20f);
         }
 
         private void DrawBottomLeftDock(CultureInfo inv)
