@@ -14,12 +14,15 @@
 | R04 | T3-1 | ✅ | `[R04]` | 132/132 (+6) | 4구역·노면 그립·프로파일 전환(히스테리시스) |
 | R05 | T3-2 | ✅ | `[R05]` | 138/138 (+6) | 시민 트래픽 풀 + NPC 가해 분류 수정 |
 | R06 | T3-5 | ✅ | `[R06]` | 146/146 (+8) | 악명 3단계 전술 + 스파이크 펑처·휠 탈락 |
+| R07 | T3-6 | ✅ | `[R07]` | 151/151 (+5) | 현금수송차·유조 견인 하이스트 상태기계 |
 
 ## 사용자 결정 대기
 
 - **AI-BILLING (R03):** 유료 AI 가격·토큰 팩·LLM 공급자. 지금은 오프라인 스텁만 있고 과금 0. 결정 전까지 손대지 않음.
 - **WORLD-CONTENT (R04):** 프로토타입 맵은 400m 블록 4개 가정. 실제 맵 규모·구역 배치는 결정 필요(지금은 표기만).
 - **POLICE-EDGE (R06):** 악명 단계 경계(40/100), 단계별 대수·속도, 펑처 강도(0.6/회)·그립 손실(55%)은 전부 프로토타입 값. 확정 필요.
+- **INS-POLICY (R07):** 하이스트 중 자차 손상 보험 보장 여부. 이번 구현은 보험 쪽을 건드리지 않음.
+- **WORLD-CONTENT (R07):** 하이스트 보상(9,000/12,000)·제한 시간·안전가옥 위치는 프로토타입 값.
 
 ## Unity(PC)에서만 확인 가능한 항목
 
@@ -29,6 +32,7 @@
 - **U-04 (R04):** 4구역 씬/도로 타일 배치(현재 210m 원형 서킷은 서킷 블록 안), `WorldZoneTracker.Update` 결과로 `VehicleSimulation.SwitchPhysicsProfile` 호출, `UnitySurfaceGripTag`에 `SurfaceGripTable` 값 연결, 미니맵·웨이포인트, 기존 게임 모드 3종이 새 맵에서 동작하는지 Play Mode 확인.
 - **U-05 (R05):** `CivilianTrafficScheduler.Step` 이벤트로 경량 PhysX 시민 차량 6~10대 풀을 스폰/재배치(`ActorRole.CivilianNpc` 컨텍스트로 `VehicleCollisionFact` 발행), `AiVehicleDriverController`로 레인 추종, Play Mode에서 다수 충돌 후 보험위험도 0 표시 확인.
 - **U-06 (R06):** 차단벽·스파이크 스트립 프리팹 배치(`PoliceTacticsPlanner` 단계에 따라), `SpikeStripInstance.ResolveContacts` 호출, `UnityPhysxVehicleController` 타이어 마찰에 `GetWheelPunctureSeverity` 반영(현재 PhysX 측은 펑처를 모름), PIT 유닛에 `SelectPursuitLateralOffsetMeters` 적용, 휠 탈락 시각화 확인.
+- **U-07 (R07):** 현금수송차(호위 차량 포함)·유조 트레일러 스폰, 안전가옥 위치를 실제 맵에 배치(현재 (-300, -300) 가정), 매 FixedUpdate에 `HeistTickObservation` 구성(테더 연결은 `SpringJoint` 상태, 추격 이탈은 `PursuitEncounterRuntime` 결과)해서 `MultiStageHeistRuntime.Step` 호출, HUD에 현재 단계·유지 시간 표시, Play Mode 두 미션 완주.
 
 ## Task별 상세
 
@@ -96,3 +100,13 @@
   - 모든 수치 `[Prototype / Non-Final — POLICE-EDGE DEFERRED]`.
 - 검증함: 단계 경계·단조 증가·상위 단계 전술이 하위의 상위집합, 다중 표적 배분 합계, PIT 오프셋, 전폭 스트립 통과 시 4륜 각 1회 펑처, 반폭 스트립은 왼쪽 두 바퀴만·해당 휠 그립 감소, 3회 펑처 시 해당 휠만 탈락·차체 손상 없음, 왼쪽 펑처 후 제동 시 횡 편차 발생.
 - 검증 못 함: 차단벽·스트립 프리팹, PIT AI 실주행, PhysX 휠 마찰에 펑처 반영(U-06).
+
+### R07 — 다단계 하이스트 2종 (`T3-6` core)
+- 상태: ✅ 완료 · 테스트 151/151 (신규 5: `tests/MultiStageHeistTests.cs`)
+- 변경 (`core/Runtime/Domain/Heist/MultiStageHeistRuntime.cs` 신규, 기존 Phase 2 `HeistMissionRuntime`은 그대로):
+  - 단계 종류 `Intercept / Immobilize / Hook / Escape / Deliver`, 엔진 무관 `HeistTickObservation`(플레이어·목표 위치/속도, 목표 손상, 테더 연결, 추격 이탈, 체포, 자차 파괴)을 매 틱 입력.
+  - 미션 2종(`PrototypeHeistCatalog`): **현금수송차 탈취**(접근 25m → 15m 안에서 12km/h 이하 2.5초 저지 → 추격 이탈 → 안전가옥 12m·15km/h 이하, 보상 9,000) / **유조 트레일러 견인**(접근 → 테더 1초 유지 → 테더 유지한 채 추격 이탈 → **트레일러가** 안전가옥 15m·10km/h 이하, 보상 12,000).
+  - 실패: 체포, 자차 파괴, 화물 파괴(목표 손상 ≥ 0.95), 제한 시간, 견인 중 테더 해제 시 Hook 단계로 복귀하고 4번째 해제에서 실패.
+  - 보상은 완료 시 1회만 지급. **악명은 하이스트 런타임이 건드리지 않음** — AGENT_SPEC POLICE-01("악명은 경찰이 추격을 공식 포기할 때만 상승")을 따르기 위해 Escape 단계는 기존 추격 런타임 결과만 입력으로 받음.
+- 검증함: 두 미션 정상 완주와 단계별 전이, 저지 유지 시간 미달 시 정체, 과속 납품 거부, 견인 미션은 플레이어가 아니라 트레일러 위치로 납품 판정, 실패 5종, 보상 1회, 하이스트 목표/호위 NPC 20회 충돌에도 보험위험도 0·무사고 거리 유지.
+- 검증 못 함: 미션 씬 배치·안전가옥 트리거·Play Mode 완주(U-07).
