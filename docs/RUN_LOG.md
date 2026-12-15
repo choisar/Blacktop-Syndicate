@@ -15,6 +15,7 @@
 | R05 | T3-2 | ✅ | `[R05]` | 138/138 (+6) | 시민 트래픽 풀 + NPC 가해 분류 수정 |
 | R06 | T3-5 | ✅ | `[R06]` | 146/146 (+8) | 악명 3단계 전술 + 스파이크 펑처·휠 탈락 |
 | R07 | T3-6 | ✅ | `[R07]` | 151/151 (+5) | 현금수송차·유조 견인 하이스트 상태기계 |
+| R08 | T3-9 | ✅ | `[R08]` | 158/158 (+7) | 루프백 서버 권한 하네스 (전송 계층 없음) |
 
 ## 사용자 결정 대기
 
@@ -23,6 +24,7 @@
 - **POLICE-EDGE (R06):** 악명 단계 경계(40/100), 단계별 대수·속도, 펑처 강도(0.6/회)·그립 손실(55%)은 전부 프로토타입 값. 확정 필요.
 - **INS-POLICY (R07):** 하이스트 중 자차 손상 보험 보장 여부. 이번 구현은 보험 쪽을 건드리지 않음.
 - **WORLD-CONTENT (R07):** 하이스트 보상(9,000/12,000)·제한 시간·안전가옥 위치는 프로토타입 값.
+- **NETWORK (R08/R12):** 토폴로지(전용 서버 vs 호스트), 전송 계층, 세션당 인원, 틱레이트. 하네스는 전송 계층 없는 메모리 루프백만 제공.
 
 ## Unity(PC)에서만 확인 가능한 항목
 
@@ -33,6 +35,7 @@
 - **U-05 (R05):** `CivilianTrafficScheduler.Step` 이벤트로 경량 PhysX 시민 차량 6~10대 풀을 스폰/재배치(`ActorRole.CivilianNpc` 컨텍스트로 `VehicleCollisionFact` 발행), `AiVehicleDriverController`로 레인 추종, Play Mode에서 다수 충돌 후 보험위험도 0 표시 확인.
 - **U-06 (R06):** 차단벽·스파이크 스트립 프리팹 배치(`PoliceTacticsPlanner` 단계에 따라), `SpikeStripInstance.ResolveContacts` 호출, `UnityPhysxVehicleController` 타이어 마찰에 `GetWheelPunctureSeverity` 반영(현재 PhysX 측은 펑처를 모름), PIT 유닛에 `SelectPursuitLateralOffsetMeters` 적용, 휠 탈락 시각화 확인.
 - **U-07 (R07):** 현금수송차(호위 차량 포함)·유조 트레일러 스폰, 안전가옥 위치를 실제 맵에 배치(현재 (-300, -300) 가정), 매 FixedUpdate에 `HeistTickObservation` 구성(테더 연결은 `SpringJoint` 상태, 추격 이탈은 `PursuitEncounterRuntime` 결과)해서 `MultiStageHeistRuntime.Step` 호출, HUD에 현재 단계·유지 시간 표시, Play Mode 두 미션 완주.
+- **U-08 (R08):** 실제 전송 계층 선택 후(R12 메모 참고) 호스트+더미 클라이언트 2개로 V2V 충돌·다인 경찰 배분·PvP 가중을 Play Mode에서 확인. 서버 측 PhysX 충돌은 `ReportServerObservedCollision`으로 연결.
 
 ## Task별 상세
 
@@ -110,3 +113,13 @@
   - 보상은 완료 시 1회만 지급. **악명은 하이스트 런타임이 건드리지 않음** — AGENT_SPEC POLICE-01("악명은 경찰이 추격을 공식 포기할 때만 상승")을 따르기 위해 Escape 단계는 기존 추격 런타임 결과만 입력으로 받음.
 - 검증함: 두 미션 정상 완주와 단계별 전이, 저지 유지 시간 미달 시 정체, 과속 납품 거부, 견인 미션은 플레이어가 아니라 트레일러 위치로 납품 판정, 실패 5종, 보상 1회, 하이스트 목표/호위 NPC 20회 충돌에도 보험위험도 0·무사고 거리 유지.
 - 검증 못 함: 미션 씬 배치·안전가옥 트리거·Play Mode 완주(U-07).
+
+### R08 — 루프백 서버 권한 도메인 하네스 (`T3-9` core)
+- 상태: ✅ 완료 · 테스트 158/158 (신규 7: `tests/ServerAuthorityLoopbackTests.cs`)
+- 변경 (`core/Runtime/Network/` 신규 폴더, `ServerAuthorityDomainHost.cs`):
+  - `LoopbackTransport<T>`: 고정 지연(틱) 메모리 전송, 보낸 순서대로 수신.
+  - 클라이언트 → 서버는 **입력(`ClientInputCommand`)과 주장(`ClientCollisionClaim`)만**. 서버는 시퀀스가 뒤처지거나 중복된 입력을 버림.
+  - `ServerAuthorityDomainHost`: 서버가 `VehicleSimulationWorld` + `FactEventBus`를 소유, V2V 충돌 사실은 서버 물리에서만 발생. 보험위험도는 **가해자(source) 플레이어 계정**에만 `ICollisionIntentEvaluator`로 반영, NPC 가해는 아무 계정에도 부과 안 함. 수배 플레이어 경찰 배분은 R06 단계 상한 + 기존 `AllocatePoliceUnits`. 클라이언트 주장은 서버 사실과 대조해 "확인/거부" 카운트만 하고 도메인 상태는 바꾸지 않음. 서버 → 클라이언트 `ServerDomainSnapshot`.
+  - 외부 서버 물리(헤드리스 Unity 등)용 `ReportServerObservedCollision` 진입점.
+- 검증함: 전송 지연·순서, 오래된/중복 입력 폐기, 비참가자 고의 방해 시 비참가자 계정만 가중(15×2=30), 참가자끼리 실제 물리 충돌(지연 6틱 입력)은 사실이 발생해도 위험도 0, 위조 주장 거부·사후 확인돼도 이중 부과 없음, 경찰 배분(악명 120/20 → 6대 분배, 비수배자 제외)이 4틱 지연 후 클라이언트에 도달, NPC 가해 사실은 미부과.
+- 검증 못 함: Unity Netcode/실제 2클라이언트 동기화·PhysX 비결정성(U-08). 전송 계층·토폴로지는 R12 메모로 결정 요청.
