@@ -65,6 +65,15 @@ namespace Blacktop.Unity.Runtime
         /// <summary>Raised after the vehicle is reset to spawn (clear skidmarks, smoke, etc.).</summary>
         public event Action OnVehicleReset;
 
+        /// <summary>Raised after each 120 Hz simulation step (used by Phase 2 pre-impact/domain controllers).</summary>
+        public event Action<VehicleSimulation, VehicleInputFrame> OnSimulationStepped;
+
+        /// <summary>Raised after toggling between STREET_ACTION and COMPETITIVE PhysicsProfiles.</summary>
+        public event Action OnProfileSwitched;
+
+        /// <summary>Raised after resetting VehicleSetup back to baseline.</summary>
+        public event Action OnSetupReset;
+
         public VehicleSimulation Simulation => _simulation;
         public TelemetryRecorder TelemetryRecorder => _telemetryRecorder;
         public bool IsStreetActionActive =>
@@ -149,6 +158,7 @@ namespace Blacktop.Unity.Runtime
 
                 _simulation.Step(stepInput, FixedStepSeconds);
                 _telemetryRecorder.ObserveStep(_simulation);
+                OnSimulationStepped?.Invoke(_simulation, stepInput);
                 _currSnapshot = _simulation.CurrentVisualSnapshot;
 
                 _accumulatorSeconds -= FixedStepSeconds;
@@ -176,6 +186,8 @@ namespace Blacktop.Unity.Runtime
             {
                 _simulation.SwitchPhysicsProfile(_streetActionProfile, SessionCapabilityFlags.OpenWorldAndHeistDirection);
             }
+
+            OnProfileSwitched?.Invoke();
         }
 
         /// <summary>Applies a (cloned) setup to the live simulation; core recomputes mass properties.</summary>
@@ -191,6 +203,7 @@ namespace Blacktop.Unity.Runtime
             if (_simulation == null)
                 return;
             _simulation.ApplyUpdatedSetup(PrototypeVehicleCatalog.CreateBaselineSetup());
+            OnSetupReset?.Invoke();
         }
 
         public void ResetToSpawn()

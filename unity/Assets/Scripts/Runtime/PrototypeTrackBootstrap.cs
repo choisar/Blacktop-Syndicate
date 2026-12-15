@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Blacktop.Core.Physics;
 using Blacktop.Unity.Adapters;
 using UnityEngine;
@@ -132,6 +133,9 @@ namespace Blacktop.Unity.Runtime
 #endif
 
         private bool _built;
+        private readonly List<Transform> _tetherAnchors = new List<Transform>();
+
+        public IReadOnlyList<Transform> TetherAnchors => _tetherAnchors;
 
         private void Awake()
         {
@@ -255,6 +259,41 @@ namespace Blacktop.Unity.Runtime
             Vector3 rampSide = Vector3.Cross(Vector3.up, rampTangent).normalized;
             CreateBox("JumpBeacon_L", trackRoot.transform, lipCenter - rampSide * 10.8f, new Vector3(0.6f, 4.4f, 0.6f), Quaternion.Euler(0f, rampYawDeg, 0f), markerMat, false);
             CreateBox("JumpBeacon_R", trackRoot.transform, lipCenter + rampSide * 10.8f, new Vector3(0.6f, 4.4f, 0.6f), Quaternion.Euler(0f, rampYawDeg, 0f), markerMat, false);
+
+            BuildTetherAnchorPylons(trackRoot.transform);
+        }
+
+        private void BuildTetherAnchorPylons(Transform trackRoot)
+        {
+            _tetherAnchors.Clear();
+            Material pylonBaseMat = CreateColoredMaterial("AnchorPylonBaseMat", new Color(0.18f, 0.22f, 0.28f));
+            Material pylonTipMat = CreateColoredMaterial("AnchorPylonTipMat", new Color(0.12f, 0.88f, 1.0f));
+
+            const int ringAnchorCount = 16;
+            for (int i = 0; i < ringAnchorCount; i++)
+            {
+                float thetaDeg = i * (360f / ringAnchorCount);
+                float rad = thetaDeg * Mathf.Deg2Rad;
+                Vector3 dirOut = new Vector3(-Mathf.Cos(rad), 0f, Mathf.Sin(rad));
+                Vector3 pos = dirOut * 194.2f;
+                SpawnAnchorPylon($"AnchorPylon_Ring_{i:D2}", trackRoot, pos, pylonBaseMat, pylonTipMat);
+            }
+
+            // Two quick-access pylons ahead of Start/Finish for immediate Harpoon/Winch testing
+            SpawnAnchorPylon("AnchorPylon_Start_In", trackRoot, new Vector3(-200.5f, 0f, 24f), pylonBaseMat, pylonTipMat);
+            SpawnAnchorPylon("AnchorPylon_Start_Out", trackRoot, new Vector3(-220.5f, 0f, 44f), pylonBaseMat, pylonTipMat);
+        }
+
+        private void SpawnAnchorPylon(string name, Transform parent, Vector3 worldPos, Material baseMat, Material tipMat)
+        {
+            GameObject root = new GameObject(name);
+            root.layer = IgnoreRaycastLayer;
+            root.transform.SetParent(parent, false);
+            root.transform.position = worldPos;
+
+            CreateBox("BasePillar", root.transform, new Vector3(0f, 0.9f, 0f), new Vector3(0.42f, 1.8f, 0.42f), Quaternion.identity, baseMat, false);
+            CreateBox("CyanBeaconTip", root.transform, new Vector3(0f, 2.05f, 0f), new Vector3(0.55f, 0.48f, 0.55f), Quaternion.identity, tipMat, false);
+            _tetherAnchors.Add(root.transform);
         }
 
         private static void CreateAsphaltSegment(
@@ -291,6 +330,8 @@ namespace Blacktop.Unity.Runtime
             hud.audioController = audioCtrl;
 
             Material bodyMat = CreateColoredMaterial("CoupeBodyMat", new Color(0.10f, 0.36f, 0.82f));
+            Material hoodMat = CreateColoredMaterial("CoupeHoodMat", new Color(0.08f, 0.30f, 0.72f));
+            Material doorMat = CreateColoredMaterial("CoupeDoorMat", new Color(0.09f, 0.32f, 0.76f));
             Material cabinMat = CreateColoredMaterial("CoupeCabinMat", new Color(0.08f, 0.09f, 0.11f));
             Material accentMat = CreateColoredMaterial("CoupeAccentMat", new Color(0.16f, 0.16f, 0.18f));
             Material tireMat = CreateColoredMaterial("TireRubberMat", new Color(0.12f, 0.12f, 0.13f));
@@ -302,10 +343,14 @@ namespace Blacktop.Unity.Runtime
             chassisRoot.layer = IgnoreRaycastLayer;
             chassisRoot.transform.SetParent(vehicleControllerObj.transform, false);
 
-            CreateBox("LowerBody", chassisRoot.transform, new Vector3(0f, 0.08f, 0f), new Vector3(1.82f, 0.56f, 4.44f), Quaternion.identity, bodyMat, false);
-            CreateBox("CabinGreenhouse", chassisRoot.transform, new Vector3(0f, 0.54f, -0.18f), new Vector3(1.48f, 0.46f, 2.05f), Quaternion.identity, cabinMat, false);
+            MeshFilter lowerBodyMf = CreateSubdividedBox("LowerBody", chassisRoot.transform, new Vector3(0f, 0.08f, 0f), new Vector3(1.82f, 0.56f, 4.44f), 4, 3, 8, bodyMat);
+            MeshFilter cabinMf = CreateSubdividedBox("CabinGreenhouse", chassisRoot.transform, new Vector3(0f, 0.54f, -0.18f), new Vector3(1.48f, 0.46f, 2.05f), 3, 2, 4, cabinMat);
             CreateBox("FrontSplitter", chassisRoot.transform, new Vector3(0f, -0.16f, 2.18f), new Vector3(1.84f, 0.08f, 0.24f), Quaternion.identity, accentMat, false);
-            CreateBox("RearSpoilerDeck", chassisRoot.transform, new Vector3(0f, 0.54f, -2.06f), new Vector3(1.68f, 0.06f, 0.30f), Quaternion.identity, accentMat, false);
+            GameObject frontBumperPart = CreateBox("FrontBumperPart", chassisRoot.transform, new Vector3(0f, -0.02f, 2.24f), new Vector3(1.82f, 0.22f, 0.16f), Quaternion.identity, accentMat, false);
+            GameObject hoodPart = CreateBox("HoodPanelPart", chassisRoot.transform, new Vector3(0f, 0.375f, 1.50f), new Vector3(1.42f, 0.05f, 1.24f), Quaternion.identity, hoodMat, false);
+            GameObject spoilerPart = CreateBox("RearSpoilerPart", chassisRoot.transform, new Vector3(0f, 0.54f, -2.06f), new Vector3(1.68f, 0.06f, 0.30f), Quaternion.identity, accentMat, false);
+            GameObject leftDoorPart = CreateBox("LeftDoorPart", chassisRoot.transform, new Vector3(-0.925f, 0.08f, 0.02f), new Vector3(0.06f, 0.44f, 1.32f), Quaternion.identity, doorMat, false);
+            GameObject rightDoorPart = CreateBox("RightDoorPart", chassisRoot.transform, new Vector3(0.925f, 0.08f, 0.02f), new Vector3(0.06f, 0.44f, 1.32f), Quaternion.identity, doorMat, false);
             GameObject tailBar = CreateBox("TailBrakeLightBar", chassisRoot.transform, new Vector3(0f, 0.22f, -2.23f), new Vector3(1.56f, 0.10f, 0.05f), Quaternion.identity, brakeLightMat, false);
             Material nosFlameMat = CreateColoredMaterial("NitrousFlameMat", new Color(0.15f, 0.85f, 1.0f));
             GameObject nosFlameRoot = new GameObject("NitrousFlames");
@@ -323,7 +368,70 @@ namespace Blacktop.Unity.Runtime
             bridge.wheelRearLeft = BuildWheelVisual("Wheel_RL", vehicleControllerObj.transform, tireMat, rimMat);
             bridge.wheelRearRight = BuildWheelVisual("Wheel_RR", vehicleControllerObj.transform, tireMat, rimMat);
 
+            // Mounted Phase 2 Tactical Gadget hardware visuals (toggled by SessionCapabilities & loadout)
+            Material gadgetSteelMat = CreateColoredMaterial("GadgetSteelMat", new Color(0.24f, 0.27f, 0.32f));
+            Material gadgetCyanMat = CreateColoredMaterial("GadgetCyanMat", new Color(0.14f, 0.88f, 1.0f));
+            GameObject mountedHarpoon = CreateBox("MountedHarpoonVisual", chassisRoot.transform, new Vector3(0f, 0.84f, 0.10f), new Vector3(0.42f, 0.16f, 0.72f), Quaternion.identity, gadgetCyanMat, false);
+            GameObject mountedWinch = CreateBox("MountedWinchVisual", chassisRoot.transform, new Vector3(0f, -0.06f, 2.24f), new Vector3(0.56f, 0.22f, 0.26f), Quaternion.identity, gadgetSteelMat, false);
+            GameObject mountedBumper = CreateBox("MountedBumperVisual", chassisRoot.transform, new Vector3(0f, -0.10f, 2.34f), new Vector3(1.88f, 0.28f, 0.20f), Quaternion.identity, gadgetSteelMat, false);
+            mountedBumper.SetActive(false);
+
+            VehicleGadgetController gadgetCtrl = vehicleControllerObj.AddComponent<VehicleGadgetController>();
+            gadgetCtrl.bridge = bridge;
+            gadgetCtrl.chassisVisualRoot = chassisRoot.transform;
+            gadgetCtrl.harpoonMountVisual = mountedHarpoon;
+            gadgetCtrl.winchMountVisual = mountedWinch;
+            gadgetCtrl.bumperMountVisual = mountedBumper;
+            gadgetCtrl.tetherAnchors = new List<Transform>(_tetherAnchors);
+
+            Phase2DomainSessionController domainCtrl = vehicleControllerObj.AddComponent<Phase2DomainSessionController>();
+            domainCtrl.bridge = bridge;
+
+            Phase2WorldEntitiesController worldEntities = vehicleControllerObj.AddComponent<Phase2WorldEntitiesController>();
+            worldEntities.bridge = bridge;
+            worldEntities.domainController = domainCtrl;
+
+            gadgetCtrl.worldEntities = worldEntities;
+
+            domainCtrl.worldEntities = worldEntities;
+            domainCtrl.gadgetController = gadgetCtrl;
+
+            audioCtrl.gadgetController = gadgetCtrl;
+            audioCtrl.domainController = domainCtrl;
+
+            Phase2HudOverlay phase2Hud = vehicleControllerObj.AddComponent<Phase2HudOverlay>();
+            phase2Hud.bridge = bridge;
+            phase2Hud.gadgetController = gadgetCtrl;
+            phase2Hud.domainController = domainCtrl;
+
+            VehicleDamageVisualController damageVisuals = vehicleControllerObj.AddComponent<VehicleDamageVisualController>();
+            damageVisuals.Bind(
+                () => bridge.Simulation,
+                chassisRoot.transform,
+                new[] { lowerBodyMf, cabinMf },
+                frontBumperPart,
+                hoodPart,
+                spoilerPart,
+                leftDoorPart,
+                rightDoorPart,
+                bridge.wheelFrontLeft,
+                bridge.wheelFrontRight,
+                bridge.wheelRearLeft,
+                bridge.wheelRearRight);
+
+            GameSessionFlowController flowCtrl = vehicleControllerObj.AddComponent<GameSessionFlowController>();
+            flowCtrl.bridge = bridge;
+            flowCtrl.domainController = domainCtrl;
+            flowCtrl.worldEntities = worldEntities;
+            flowCtrl.gadgetController = gadgetCtrl;
+            flowCtrl.playerDamageVisuals = damageVisuals;
+            flowCtrl.telemetryHud = hud;
+            flowCtrl.phase2Hud = phase2Hud;
+            phase2Hud.flowController = flowCtrl;
+
             bridge.Initialize(worldAdapter);
+            gadgetCtrl.InitializeLoadout();
+            domainCtrl.Initialize();
             return bridge;
         }
 
@@ -372,6 +480,31 @@ namespace Blacktop.Unity.Runtime
             chase.bridge = bridge;
             cam.nearClipPlane = 0.2f;
             cam.farClipPlane = 1500f;
+        }
+
+        private static MeshFilter CreateSubdividedBox(
+            string name,
+            Transform parent,
+            Vector3 localPos,
+            Vector3 size,
+            int segX,
+            int segY,
+            int segZ,
+            Material mat)
+        {
+            GameObject box = new GameObject(name);
+            box.layer = IgnoreRaycastLayer;
+            box.transform.SetParent(parent, false);
+            box.transform.localPosition = localPos;
+            box.transform.localRotation = Quaternion.identity;
+            box.transform.localScale = Vector3.one;
+
+            MeshFilter mf = box.AddComponent<MeshFilter>();
+            mf.sharedMesh = VehicleDamageVisualController.CreateSubdividedBoxMesh(size, segX, segY, segZ);
+
+            MeshRenderer mr = box.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = mat;
+            return mf;
         }
 
         private static GameObject CreateBox(

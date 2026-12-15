@@ -55,7 +55,9 @@ namespace Blacktop.Core.Physics
             double[] outDriveTorqueNm,
             double[] outBrakeTorqueNm,
             double[] outEffectiveWheelInertiaKgM2,
-            double fixedDt)
+            double fixedDt,
+            double engineTorqueScale = 1.0,
+            double coolingDamageNormalized = 0.0)
         {
             outDriveTorqueNm[0] = 0.0;
             outDriveTorqueNm[1] = 0.0;
@@ -107,7 +109,8 @@ namespace Blacktop.Core.Physics
 
             double basePeakTorque = spec.EvaluateEnginePeakTorqueNm(pt.EngineRpm);
             double pumpingFrictionTorque = spec.EngineFrictionTorqueNmPerKRpm * (pt.EngineRpm / 1000.0);
-            double combustionTorque = basePeakTorque * effectiveThrottle + (canFireNitrous ? spec.NitrousBonusTorqueNm : 0.0);
+            double combustionTorque = (basePeakTorque * effectiveThrottle + (canFireNitrous ? spec.NitrousBonusTorqueNm : 0.0))
+                * MathUtil.Clamp01(engineTorqueScale);
 
             // Overheating coolant power derate above 118 C
             if (profile.EnableThermalSimulation && pt.CoolantTemperatureCelsius > 118.0)
@@ -185,7 +188,8 @@ namespace Blacktop.Core.Physics
                 double rpmRatio = pt.EngineRpm / spec.RedlineRpm;
                 double heatLoad = (0.32 + 1.45 * effectiveThrottle * rpmRatio * rpmRatio)
                     * (canFireNitrous ? spec.NitrousThermalPowerScale : 1.0)
-                    * profile.ThermalAccumulationScale;
+                    * profile.ThermalAccumulationScale
+                    * (1.0 + MathUtil.Clamp01(coolingDamageNormalized) * 1.2);
 
                 double radiatorCooling = (pt.CoolantTemperatureCelsius > ThermostatTargetC)
                     ? (0.045 + 0.0042 * forwardAirSpeed) * (pt.CoolantTemperatureCelsius - ThermostatTargetC)

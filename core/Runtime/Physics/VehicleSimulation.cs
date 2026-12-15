@@ -68,6 +68,7 @@ namespace Blacktop.Core.Physics
         public readonly double RearTireSlipIntensity;
         public readonly double LastCollisionImpulseNewtonSec;
         public readonly bool IsAirborne;
+        public readonly VehicleDamageSnapshot Damage;
 
         public VehiclePhysicalState(
             long tick,
@@ -91,7 +92,8 @@ namespace Blacktop.Core.Physics
             double cumulativeStructuralDamageNormalized,
             double frontTireSlipIntensity,
             double rearTireSlipIntensity,
-            double lastCollisionImpulseNewtonSec = 0.0)
+            double lastCollisionImpulseNewtonSec = 0.0,
+            VehicleDamageSnapshot damage = default)
         {
             Tick = tick;
             ElapsedSeconds = elapsedSeconds;
@@ -118,6 +120,7 @@ namespace Blacktop.Core.Physics
             MaxTireSlipIntensity = System.Math.Max(frontTireSlipIntensity, rearTireSlipIntensity);
             LastCollisionImpulseNewtonSec = lastCollisionImpulseNewtonSec;
             IsAirborne = !fl.IsGrounded && !fr.IsGrounded && !rl.IsGrounded && !rr.IsGrounded;
+            Damage = damage;
         }
 
         public WheelDynamicState GetWheel(WheelIndex index)
@@ -210,6 +213,7 @@ namespace Blacktop.Core.Physics
         private readonly double[] _driveTorqueScratch = new double[4];
         private readonly double[] _brakeTorqueScratch = new double[4];
         private readonly double[] _effectiveWheelInertiaScratch = new double[4];
+        private readonly VehicleDamageModel _damageModel = new VehicleDamageModel();
 
         private PowertrainState _powertrain;
         private PhysicsProfile _activeProfile;
@@ -227,6 +231,9 @@ namespace Blacktop.Core.Physics
         public VehicleInputFrame LastInput { get; private set; }
         public VehiclePhysicalState CurrentState { get; private set; }
         public VehicleVisualSnapshot CurrentVisualSnapshot { get; private set; }
+        public VehicleDamageSnapshot DamageSnapshot => CurrentState.Damage;
+        public double TotalMassKg => _rigidBody.TotalMassKg;
+        public Vec3 WorldCenterOfMass => _rigidBody.WorldCenterOfMass;
 
         public VehicleSimulation(
             VehicleSpec spec,
@@ -307,10 +314,56 @@ namespace Blacktop.Core.Physics
                 _wheels[i] = WheelDynamicState.CreateInitial();
             _powertrain = PowertrainState.CreateInitial(_spec);
             _arcadeTimers = default;
+            _damageModel.Reset();
             _tick = 0;
             _elapsedSeconds = 0.0;
             _cumulativeDistanceMeters = 0.0;
             _cumulativeDamageNormalized = 0.0;
+            RefreshStateAndVisualSnapshot();
+        }
+
+        public void ApplyExternalCollisionImpulse(
+            in Vec3 worldPoint,
+            in Vec3 worldImpulseNewtonSec,
+            in Vec3 penetrationPushWorld,
+            double damageMultiplier = 1.0)
+        {
+            _rigidBody.ApplyExternalImpulse(in worldPoint, in worldImpulseNewtonSec, in penetrationPushWorld);
+
+            double impulseMag = worldImpulseNewtonSec.Length;
+            if (impulseMag > 2200.0)
+            {
+                Vec3 localPoint = _rigidBody.Orientation.InverseRotate(worldPoint - _rigidBody.Position);
+                Vec3 localNormal = _rigidBody.Orientation.InverseRotate(
+                    worldImpulseNewtonSec.LengthSquared > 1e-6 ? worldImpulseNewtonSec.Normalized() : Vec3.Up);
+                double scale = _activeProfile.CollisionDamageScale * MathUtil.Clamp01(damageMultiplier);
+                _damageModel.ApplyImpact(in localPoint, in localNormal, impulseMag, scale, _spec.ChassisHalfExtents);
+                _cumulativeDamageNormalized = System.Math.Max(_cumulativeDamageNormalized, _damageModel.OverallDamageNormalized);
+            }
+
+            RefreshStateAndVisualSnapshot();
+        }
+
+        public void RestorePersistedCondition(
+            double cumulativeDamageNormalized,
+            double flWear,
+            double frWear,
+            double rlWear,
+            double rrWear)
+        {
+            _cumulativeDamageNormalized = MathUtil.Clamp01(cumulativeDamageNormalized);
+            _damageModel.RestoreUniformDamage(_cumulativeDamageNormalized);
+            _wheels[0].WearNormalized = MathUtil.Clamp01(flWear);
+            _wheels[1].WearNormalized = MathUtil.Clamp01(frWear);
+            _wheels[2].WearNormalized = MathUtil.Clamp01(rlWear);
+            _wheels[3].WearNormalized = MathUtil.Clamp01(rrWear);
+            RefreshStateAndVisualSnapshot();
+        }
+
+        public void InjectStructuralDamage(double deltaNormalized)
+        {
+            _cumulativeDamageNormalized = MathUtil.Clamp01(_cumulativeDamageNormalized + deltaNormalized);
+            _damageModel.ApplyUniformDamage(deltaNormalized);
             RefreshStateAndVisualSnapshot();
         }
 
@@ -321,11 +374,36 @@ namespace Blacktop.Core.Physics
 
             LastInput = input;
 
-            // 1. Gravity & aerodynamic drag/downforce
-            _rigidBody.ApplyGravityAndAerodynamics(_spec);
+            VehicleDamageSnapshot dmg = _damageModel.ToSnapshot();
+            VehicleInputFrame effectiveInput = dmg.IsWrecked
+                ? new VehicleInputFrame(
+                    throttle: 0.0,
+                    brake: System.Math.Max(input.Brake, 0.35),
+                    steer: 0.0,
+                    handbrake: input.Handbrake,
+                    clutchDisengage: 1.0,
+                    manualShiftDelta: 0,
+                    autoShiftAssist: input.AutoShiftAssist,
+                    nitrousPressed: false,
+                    requestElectronicAssists: false)
+                : input;
+
+            // 1. Gravity & aerodynamic drag/downforce (disable chassis -Up downforce when fully airborne)
+            bool allAirborneBeforeStep = !_wheels[0].IsGrounded && !_wheels[1].IsGrounded && !_wheels[2].IsGrounded && !_wheels[3].IsGrounded;
+            _rigidBody.ApplyGravityAndAerodynamics(_spec, applyAeroDownforce: !allAirborneBeforeStep);
 
             // 2. 4-corner suspension raycasts, spring/damper & anti-roll bar normal loads Fz
-            SuspensionAndTireSolver.StepSuspension(_spec, _setup, _rigidBody, _world, _wheels, input.Steer, fixedDt);
+            SuspensionAndTireSolver.StepSuspension(
+                _spec,
+                _setup,
+                _rigidBody,
+                _world,
+                _wheels,
+                effectiveInput.Steer,
+                fixedDt,
+                dmg.GetDetachedWheelsBitmask4(),
+                dmg.SteeringPullNormalized,
+                dmg.SteeringAuthorityMultiplier);
 
             // 3. Powertrain (engine torque curve, clutch, gearbox, LSD, Nitrous, coolant) & friction brakes
             PowertrainAndBrakeSolver.StepPowertrainAndBrakes(
@@ -333,17 +411,19 @@ namespace Blacktop.Core.Physics
                 _setup,
                 _activeProfile,
                 _sessionCapabilities,
-                input,
+                effectiveInput,
                 _rigidBody,
                 ref _powertrain,
                 _wheels,
                 _driveTorqueScratch,
                 _brakeTorqueScratch,
                 _effectiveWheelInertiaScratch,
-                fixedDt);
+                fixedDt,
+                dmg.EngineTorqueMultiplier,
+                dmg.CoolingDamage);
 
             // 4. Combined-slip tire forces, load sensitivity, thermal/wear & profile stability parameters
-            double brakeOrHandbrake = System.Math.Max(input.Brake, input.Handbrake);
+            double brakeOrHandbrake = System.Math.Max(effectiveInput.Brake, effectiveInput.Handbrake);
             SuspensionAndTireSolver.StepTireForcesAndWheelSpin(
                 _spec,
                 _setup,
@@ -353,9 +433,9 @@ namespace Blacktop.Core.Physics
                 _driveTorqueScratch,
                 _brakeTorqueScratch,
                 _effectiveWheelInertiaScratch,
-                input.Throttle,
+                effectiveInput.Throttle,
                 brakeOrHandbrake,
-                input.Steer,
+                effectiveInput.Steer,
                 fixedDt,
                 in _arcadeTimers);
 
@@ -383,11 +463,17 @@ namespace Blacktop.Core.Physics
             Vec3 prevPos = _rigidBody.Position;
             _rigidBody.Integrate(_spec, _world, fixedDt);
 
-            if (_rigidBody.LastCollisionImpulseNewtonSec > 2500.0)
+            if (_rigidBody.LastCollisionImpulseNewtonSec > 2200.0)
             {
-                double rawDamage = (_rigidBody.LastCollisionImpulseNewtonSec - 2500.0) / 45000.0;
-                _cumulativeDamageNormalized = MathUtil.Clamp01(
-                    _cumulativeDamageNormalized + rawDamage * _activeProfile.CollisionDamageScale);
+                Vec3 localPoint = _rigidBody.Orientation.InverseRotate(_rigidBody.LastCollisionContactPointWorld - _rigidBody.Position);
+                Vec3 localNormal = _rigidBody.Orientation.InverseRotate(_rigidBody.LastCollisionNormalWorld);
+                _damageModel.ApplyImpact(
+                    in localPoint,
+                    in localNormal,
+                    _rigidBody.LastCollisionImpulseNewtonSec,
+                    _activeProfile.CollisionDamageScale,
+                    _spec.ChassisHalfExtents);
+                _cumulativeDamageNormalized = System.Math.Max(_cumulativeDamageNormalized, _damageModel.OverallDamageNormalized);
             }
 
             _tick++;
@@ -409,6 +495,7 @@ namespace Blacktop.Core.Physics
             double latG = localAcc.X / RigidBody6Dof.GravityMps2;
             double yawDegPerSec = localOmega.Y * MathUtil.Rad2Deg;
 
+            VehicleDamageSnapshot dmgSnap = _damageModel.ToSnapshot();
             CurrentState = new VehiclePhysicalState(
                 _tick,
                 _elapsedSeconds,
@@ -431,7 +518,8 @@ namespace Blacktop.Core.Physics
                 _cumulativeDamageNormalized,
                 System.Math.Max(_wheels[0].TireSlipIntensityNormalized, _wheels[1].TireSlipIntensityNormalized),
                 System.Math.Max(_wheels[2].TireSlipIntensityNormalized, _wheels[3].TireSlipIntensityNormalized),
-                _rigidBody.LastCollisionImpulseNewtonSec);
+                _rigidBody.LastCollisionImpulseNewtonSec,
+                dmgSnap);
 
             CurrentVisualSnapshot = new VehicleVisualSnapshot(
                 _rigidBody.Position,
