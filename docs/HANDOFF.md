@@ -1,10 +1,11 @@
 # Blacktop Syndicate — 세션 핸드오프 및 현재 진행 현황
 
-**기준 시점:** 2026-12-16 · **활성 브랜치:** `arch/unity-physx-hybrid` (`main`은 `9f1af21` 순수 C# 6-DOF 기준선 유지)  
+**기준 시점:** 2026-12-16 · **활성 브랜치:** `main` (`505468c` — Unity 6 PhysX 하이브리드 v1.5 통합 완료)  
 **정본 문서 (필독):**
-- 사람용 기획서 (v1.4): [`docs/GDD_human_ko.md`](./GDD_human_ko.md)
-- AI 에이전트 설계 계약서 (v1.4): [`docs/AGENT_SPEC.md`](./AGENT_SPEC.md)
-- Phase 2 완성 태스크 로드맵: [`docs/task_phase2.md`](./task_phase2.md)
+- 사람용 기획서 (v1.5): [`docs/GDD_human_ko.md`](./GDD_human_ko.md)
+- AI 에이전트 설계 계약서 (v1.5): [`docs/AGENT_SPEC.md`](./AGENT_SPEC.md)
+- Phase 2 완료 기록: [`docs/task_phase2.md`](./task_phase2.md)
+- Phase 3 로드맵: [`docs/task_phase3.md`](./task_phase3.md)
 - 이식 가능 오픈소스·연구 레퍼런스: [`docs/RESEARCH_OSS_AND_PAPERS.md`](./RESEARCH_OSS_AND_PAPERS.md)
 - 로컬 Unity CLI 및 실행 가이드: [`README.md`](../README.md)
 
