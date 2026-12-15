@@ -104,6 +104,9 @@ namespace Blacktop.Core.Domain.Garage
         public int LowestTierPveClearCount { get; set; }
         public List<OwnedVehicleRecord> Vehicles { get; }
 
+        /// <summary>Uninstalled aftermarket parts owned by the player (T3-4 parts shop / scrap recovery).</summary>
+        public List<InstalledPartRecord> PartInventory { get; } = new List<InstalledPartRecord>();
+
         public int OperableOwnedVehicleCount
         {
             get

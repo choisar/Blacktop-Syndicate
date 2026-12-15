@@ -18,5 +18,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\core\Blacktop.Core.csproj" />
+    <ProjectReference Include="..\tools\EconomySim\EconomySim.csproj" />
   </ItemGroup>
 </Project>

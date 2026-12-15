@@ -233,6 +233,12 @@ namespace Blacktop.Core.Physics
         public VehicleVisualSnapshot CurrentVisualSnapshot { get; private set; }
         public VehicleDamageSnapshot DamageSnapshot => CurrentState.Damage;
         public double TotalMassKg => _rigidBody.TotalMassKg;
+
+        /// <summary>
+        /// Engine drive torque routed to <paramref name="wheel"/> on the most recent powertrain step (T3-3 FWD/RWD/AWD).
+        /// External backends (Unity PhysX) can read all four wheels instead of the rear-only total.
+        /// </summary>
+        public double GetLastDriveTorqueNm(WheelIndex wheel) => _driveTorqueScratch[(int)wheel];
         public Vec3 WorldCenterOfMass => _rigidBody.WorldCenterOfMass;
 
         public VehicleSimulation(
@@ -359,6 +365,16 @@ namespace Blacktop.Core.Physics
             _wheels[3].WearNormalized = MathUtil.Clamp01(rrWear);
             RefreshStateAndVisualSnapshot();
         }
+
+        /// <summary>Applies a tire puncture to one corner (spike strip, T3-5) and refreshes observable state.</summary>
+        public void ApplyWheelPuncture(WheelIndex wheel, double severity)
+        {
+            _damageModel.ApplyWheelPuncture(wheel, severity);
+            _cumulativeDamageNormalized = System.Math.Max(_cumulativeDamageNormalized, _damageModel.OverallDamageNormalized);
+            RefreshStateAndVisualSnapshot();
+        }
+
+        public double GetWheelPunctureSeverity(WheelIndex wheel) => _damageModel.GetPunctureSeverity(wheel);
 
         public void InjectStructuralDamage(double deltaNormalized)
         {
@@ -561,6 +577,14 @@ namespace Blacktop.Core.Physics
                 dmg.GetDetachedWheelsBitmask4(),
                 dmg.SteeringPullNormalized,
                 dmg.SteeringAuthorityMultiplier);
+
+            // Tire deflation from punctures (T3-5 spike strips). No-op unless a puncture was applied.
+            for (int i = 0; i < 4; i++)
+            {
+                double punctureGrip = _damageModel.GetPunctureGripMultiplier((WheelIndex)i);
+                if (punctureGrip < 1.0)
+                    _wheels[i].SurfaceFrictionScale *= punctureGrip;
+            }
 
             // 3. Powertrain (engine torque curve, clutch, gearbox, LSD, Nitrous, coolant) & friction brakes
             PowertrainAndBrakeSolver.StepPowertrainAndBrakes(

@@ -15,6 +15,26 @@
 
 ---
 
+## 0. 진행 현황 (2026-12-15 무인 실행 · PR #3, 미병합)
+
+`[~]` = **`core/` 도메인 부분 완료 + xUnit 검증**, Unity 연동·Play Mode 검증은 남음. 상세는 [`RUN_LOG.md`](./RUN_LOG.md).
+
+| 태스크 | core 상태 | 남은 Unity 작업 (RUN_LOG) |
+|---|---|---|
+| `T3-1` | `[~]` 구역 레지스트리·그립 표·프로파일 전환 | U-04 |
+| `T3-2` | `[~]` 시민 트래픽 스케줄러·NPC 가해 분류 | U-05 |
+| `T3-3` | `[~]` 차량 4종·FWD/RWD/AWD | U-01 |
+| `T3-4` | `[~]` 부품 상점·인벤토리·세이브 | U-02 |
+| `T3-5` | `[~]` 악명 3단계 전술·스파이크 펑처 | U-06 |
+| `T3-6` | `[~]` 다단계 하이스트 2종 | U-07 |
+| `T3-7` | `[ ]` Unity 전용 (미착수) | — |
+| `T3-8` | `[ ]` 실주행 튜닝 필요 (미착수) | — |
+| `T3-9` | `[~]` 루프백 서버 권한 하네스 | U-08 |
+| `T3-10` | `[~]` 진단 3계층·유료 AI 스텁 | U-03 |
+| `T3-11` | `[~]` core 통합 테스트 (159/159) | `run_eval.ps1` 3단계 게이트 |
+
+---
+
 ## 1. Phase 3 목표 요약
 
 Phase 2까지는 단일 원형 점프 트랙 위에서 차량 1종(`RS-30T`)으로 **주행·RVP 스타일 파손·전술 가젯·승패 게임 루프·도메인 규칙**을 검증했다.  
@@ -34,7 +54,7 @@ Phase 2까지는 단일 원형 점프 트랙 위에서 차량 1종(`RS-30T`)으�
 
 ### Track A — 오픈월드 지구 맵 & 시민 트래픽 (`WORLD-CONTENT`, `INS-01`)
 
-#### [ ] `T3-1`: 다중 구역 오픈월드 테스트 맵 & 미니맵/웨이포인트 내비게이션
+#### [~] `T3-1`: 다중 구역 오픈월드 테스트 맵 & 미니맵/웨이포인트 내비게이션
 - **소유 영역:** `unity/Assets/Scripts/Runtime/`, `unity/Assets/Scenes/`
 - **연관 규약 / DEFERRED:** `WORLD-CONTENT`, `PHYS-01`
 - **구현 항목:**
@@ -44,7 +64,7 @@ Phase 2까지는 단일 원형 점프 트랙 위에서 차량 1종(`RS-30T`)으�
 - **완료 조건(DoD):**
   - 4개 구역 간 심리스 주행 가능, 공식 서킷 진입 시 `COMPETITIVE` 전환 및 오픈월드 복귀 시 `STREET_ACTION` 전환 무결성 확인
 
-#### [ ] `T3-2`: 시민 NPC 트래픽 AI & 비가중 충돌 규약 검증
+#### [~] `T3-2`: 시민 NPC 트래픽 AI & 비가중 충돌 규약 검증
 - **소유 영역:** `core/Runtime/World/`, `unity/Assets/Scripts/Runtime/`
 - **연관 규약 / DEFERRED:** `INS-01`, `ARCH-01` / `WORLD-CONTENT`
 - **구현 항목:**
@@ -57,7 +77,7 @@ Phase 2까지는 단일 원형 점프 트랙 위에서 차량 1종(`RS-30T`)으�
 
 ### Track B — 차량 로스터 · 부품 상점 · 실차 정비 경제 (`WORLD-CONTENT`, `RACE-01`, `VEHICLE-01`)
 
-#### [ ] `T3-3`: 차량 로스터 4종 확장 (FWD/RWD/AWD & 가격대별 보험 회복 스케일)
+#### [~] `T3-3`: 차량 로스터 4종 확장 (FWD/RWD/AWD & 가격대별 보험 회복 스케일)
 - **소유 영역:** `core/Runtime/Physics/PrototypeVehicleCatalog.cs`, `unity/Assets/Scripts/Runtime/`
 - **연관 규약 / DEFERRED:** `PHYS-01`, `INS-02`, `VEHICLE-01` / `PHYS-MODEL`, `WORLD-CONTENT`
 - **구현 항목:**
@@ -70,7 +90,7 @@ Phase 2까지는 단일 원형 점프 트랙 위에서 차량 1종(`RS-30T`)으�
 - **완료 조건(DoD):**
   - 4종 차량 전환 주행, 개러지 보유 차량별 개별 보험료/자기부담 상한 산출, 저가 차량 무사고 회복률 차이가 xUnit 및 Play Mode에서 확인됨
 
-#### [ ] `T3-4`: 부품 상점 · 개러지 구매/장착/이식/정비 UX
+#### [~] `T3-4`: 부품 상점 · 개러지 구매/장착/이식/정비 UX
 - **소유 영역:** `core/Runtime/Domain/Garage/`, `core/Runtime/Persistence/`, `unity/Assets/Scripts/Runtime/`
 - **연관 규약 / DEFERRED:** `VEHICLE-01`, `RACE-01`, `INS-02` / `WORLD-CONTENT`
 - **구현 항목:**
@@ -83,7 +103,7 @@ Phase 2까지는 단일 원형 점프 트랙 위에서 차량 1종(`RS-30T`)으�
 
 ### Track C — 경찰 전술 & 다단계 하이스트 고도화 (`POLICE-01/02`, `HEIST-01`)
 
-#### [ ] `T3-5`: 경찰 대응 전술 (차단벽 · 스파이크 스트립 · PIT 기동 · 악명 단계별 대응)
+#### [~] `T3-5`: 경찰 대응 전술 (차단벽 · 스파이크 스트립 · PIT 기동 · 악명 단계별 대응)
 - **소유 영역:** `core/Runtime/Domain/Police/`, `unity/Assets/Scripts/Runtime/`
 - **연관 규약 / DEFERRED:** `POLICE-01`, `POLICE-02`, `PHYS-01` / `POLICE-EDGE`
 - **구현 항목:**
@@ -92,7 +112,7 @@ Phase 2까지는 단일 원형 점프 트랙 위에서 차량 1종(`RS-30T`)으�
 - **완료 조건(DoD):**
   - 스파이크 스트립 피격 시 실제 해당 코너 타이어/휠 탈락 및 주행 거동 변화 확인 (`POLICE-EDGE` 상수는 `[Prototype / Non-Final — POLICE-EDGE DEFERRED]` 표기)
 
-#### [ ] `T3-6`: 다단계 차량 액션 하이스트 2종 (탈취 → 추격 돌파 → 안전가옥 복귀)
+#### [~] `T3-6`: 다단계 차량 액션 하이스트 2종 (탈취 → 추격 돌파 → 안전가옥 복귀)
 - **소유 영역:** `core/Runtime/Domain/Heist/`, `unity/Assets/Scripts/Runtime/`
 - **연관 규약 / DEFERRED:** `HEIST-01`, `POLICE-01`, `INS-01` / `WORLD-CONTENT`
 - **구현 항목:**
@@ -128,7 +148,7 @@ Phase 2까지는 단일 원형 점프 트랙 위에서 차량 1종(`RS-30T`)으�
 
 ### Track E — 멀티플레이어 권한 프로토타입 & AI 서비스 경계 (`NETWORK`, `AI-01`)
 
-#### [ ] `T3-9`: 멀티플레이어 서버 권한 도메인 프로토타입 (`FactEventBus` → 서버 검증)
+#### [~] `T3-9`: 멀티플레이어 서버 권한 도메인 프로토타입 (`FactEventBus` → 서버 검증)
 - **소유 영역:** `core/Runtime/Network/` (신규) + `unity/Assets/Scripts/Runtime/`
 - **연관 규약 / DEFERRED:** `ARCH-01`, `INS-01`, `POLICE-02`, `RACE-02` / `NETWORK`
 - **구현 항목:**
@@ -137,7 +157,7 @@ Phase 2까지는 단일 원형 점프 트랙 위에서 차량 1종(`RS-30T`)으�
 - **완료 조건(DoD):**
   - 2클라이언트(또는 호스트+더미 클라이언트) 간 V2V 충돌·다인 경찰 배분·PvP 보험위험도 가중이 서버 권한으로 동작
 
-#### [ ] `T3-10`: 게임머니 비교 리포트 구매 & 선택적 유료 LLM 어댑터 경계 스텁
+#### [~] `T3-10`: 게임머니 비교 리포트 구매 & 선택적 유료 LLM 어댑터 경계 스텁
 - **소유 영역:** `core/Runtime/Diagnostics/`, `core/Runtime/Domain/Garage/`, `unity/Assets/Scripts/Runtime/`
 - **연관 규약 / DEFERRED:** `AI-01` / `AI-BILLING`
 - **구현 항목:**
@@ -150,7 +170,7 @@ Phase 2까지는 단일 원형 점프 트랙 위에서 차량 1종(`RS-30T`)으�
 
 ### Track F — 통합 검증 (`T3-11`)
 
-#### [ ] `T3-11`: Phase 3 통합 xUnit 테스트 · Play Mode E2E · 3단계 하드 게이트
+#### [~] `T3-11`: Phase 3 통합 xUnit 테스트 · Play Mode E2E · 3단계 하드 게이트
 - **소유 영역:** `tests/`, `.dotnet-build/eval/`, `docs/HANDOFF.md`
 - **연관 규약 / DEFERRED:** 전체 `AGREED` 불변식
 - **구현 항목:**

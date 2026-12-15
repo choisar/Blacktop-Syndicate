@@ -183,6 +183,13 @@ namespace Blacktop.Core.Physics
 
         private readonly double[] _zones = new double[6];
         private readonly double[] _wheels = new double[4];
+        private readonly double[] _punctures = new double[4];
+
+        // [Prototype / Non-Final — POLICE-EDGE / PHYS-MODEL DEFERRED] fraction of tire grip lost at full deflation.
+        public const double FullPunctureGripLoss = 0.55;
+
+        // [Prototype / Non-Final — POLICE-EDGE DEFERRED] structural wheel damage added per unit of puncture severity.
+        public const double PunctureWheelDamagePerSeverity = 0.5;
 
         private double _engineDamage;
         private double _steeringDamage;
@@ -205,6 +212,7 @@ namespace Blacktop.Core.Physics
         {
             for (int i = 0; i < _zones.Length; i++) _zones[i] = 0.0;
             for (int i = 0; i < _wheels.Length; i++) _wheels[i] = 0.0;
+            for (int i = 0; i < _punctures.Length; i++) _punctures[i] = 0.0;
             _engineDamage = 0.0;
             _steeringDamage = 0.0;
             _coolingDamage = 0.0;
@@ -296,6 +304,30 @@ namespace Blacktop.Core.Physics
 
             RecomputeDetachedPartsAndTotals();
         }
+
+        /// <summary>
+        /// Tire puncture on one corner (e.g. police spike strip, T3-5). Deflation reduces that tire's grip and adds
+        /// structural wheel damage, so repeated punctures reach the existing wheel-detachment threshold.
+        /// Does not touch other wheels or body zones.
+        /// </summary>
+        public void ApplyWheelPuncture(WheelIndex wheel, double severity)
+        {
+            if (severity <= 0.0)
+                return;
+            int i = (int)wheel;
+            if (i < 0 || i > 3)
+                return;
+
+            _punctures[i] = MathUtil.Clamp01(_punctures[i] + severity);
+            _wheels[i] = MathUtil.Clamp01(_wheels[i] + severity * PunctureWheelDamagePerSeverity);
+            _impactEventCounter++;
+            RecomputeDetachedPartsAndTotals();
+        }
+
+        public double GetPunctureSeverity(WheelIndex wheel) => _punctures[(int)wheel];
+
+        /// <summary>Grip multiplier for a corner from tire deflation only (1.0 when not punctured).</summary>
+        public double GetPunctureGripMultiplier(WheelIndex wheel) => 1.0 - FullPunctureGripLoss * _punctures[(int)wheel];
 
         public void ApplyUniformDamage(double deltaNormalized)
         {
