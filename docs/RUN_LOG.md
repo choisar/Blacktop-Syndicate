@@ -9,6 +9,7 @@
 |---|---|---|---|---|---|
 | R00 | — | ✅ | `[R00]` | 102/102 | 명세·로그 작성 |
 | R01 | T3-3 | ✅ | `[R01]` | 112/112 (+10) | 차량 4종 + FWD/RWD/AWD 토크 배분 |
+| R02 | T3-4 | ✅ | `[R02]` | 121/121 (+9) | 부품 6종·상점·슬롯 교체·인벤토리 세이브 |
 
 ## 사용자 결정 대기
 
@@ -17,6 +18,7 @@
 ## Unity(PC)에서만 확인 가능한 항목
 
 - **U-01 (R01):** `UnityPhysxVehicleController`가 아직 `StepExternalPowertrain(..., out totalRearDriveTorqueNm, ...)`의 **후륜 합계만** 사용함 → FWD/AWD 차량은 Unity에서 여전히 후륜구동으로 달림. 새 `VehicleSimulation.GetLastDriveTorqueNm(WheelIndex)`로 4륜 각각의 토크를 읽어 PhysX 휠에 적용하도록 바꿔야 함. 이어서 4종 절차적 외형 프리셋, 차량 전환 UI, Play Mode 4종 주행 확인.
+- **U-02 (R02):** 개러지 상점/장착 UI(`PartsShopService` 호출), 장착 후 `PartEffectComposer.ComposeSpec/ComposeSetup` 결과를 `UnityPhysxVehicleController`·`VehicleSimulationBridge`에 다시 주입, 검차 화면에 `PartLoadoutSummary` 표시.
 
 ## Task별 상세
 
@@ -36,3 +38,14 @@
 - 검증함: 4종 고유·3개 구동방식 모두 존재, FWD는 후륜 토크 0 / RWD는 전륜 토크 0 / AWD는 배분비 정확히 42%, 4종 모두 3초 직선 가속 결정론·횡 드리프트 < 1.5m, 차량별 보험료·자기부담 상한이 기준가 따라 증가, 같은 거리 무사고 회복량 저가 > 고가.
 - 검증 못 함: Unity 주행감(U-01). 참고로 클라우드 스모크에서 `C-16`은 3초에 약 10m/s, `GT-50`은 1단 휠스핀이 큼 → 실주행 튜닝은 T3-8 영역.
 - 결정 대기: 없음 (모든 수치 `[Prototype / Non-Final — PHYS-MODEL / WORLD-CONTENT / INS-FORMULA DEFERRED]`).
+
+### R02 — 부품 상점·인벤토리·장착/해제·영속화 (`T3-4` core)
+- 상태: ✅ 완료 · 테스트 121/121 (신규 9: `tests/PartsShopAndGarageLoopTests.cs`)
+- 변경 (`core/Runtime/Domain/Garage/AftermarketPartsShop.cs` 신규):
+  - `AftermarketPartCatalog` 6종: Stage1/2 터보(토크 ×1.12/×1.25, 티어 2/3), 빅브레이크(×1.18), 세미슬릭(μ +0.10), 경량 플라이휠(엔진 관성 ×0.75), 전술 가젯 랙(티어 1, 공식 검차 금지 하드웨어). 가격·효과는 전부 `[Prototype — WORLD-CONTENT / PHYS-MODEL DEFERRED]`.
+  - `PartsShopService`: 구매(잔액 부족 거부) → 인벤토리, 장착(슬롯당 1개, 기존 부품은 인벤토리로 교체), 해제, 압류 차량 거부, 폐차 시 애프터마켓만 인벤토리로 회수.
+  - `PartEffectComposer`: 장착 부품 → 유효 `VehicleSpec`/`VehicleSetup` (원본 불변), 검차용 `PartLoadoutSummary`(최고 티어·가젯 하드웨어 여부·추가 질량).
+  - `PlayerGarageState.PartInventory` 추가, `GaragePersistenceSerializer`에 `partInventory` 직렬화. **키가 없는 구 세이브도 빈 인벤토리로 로드**.
+- 검증함: 구매·잔액 부족·미등록 부품, 슬롯 교체, 압류 거부, 유효 스펙 수치(토크·브레이크·μ·관성·질량), Stage2 터보 장착 시 10초 후 속도 증가(시뮬레이션), 티어 3 부품이 티어 2 클래스 검차에서 실패, 폐차 시 애프터마켓만 회수, `ReliefGrant`에 애프터마켓 장착 가능하지만 순정 이식은 여전히 불가·폐차 지급 0, 세이브 왕복과 구 포맷 호환.
+- 검증 못 함: 개러지 상점 UI(U-02).
+- 참고: 시뮬레이션에서 RS-30T는 출발 구간이 트랙션 한계라 터보 효과가 초반 3~5초에는 거의 안 보이고 10초 구간에서 드러남.

@@ -111,6 +111,18 @@ namespace Blacktop.Core.Persistence
                 sb.Append("        ]\n");
                 sb.Append(i + 1 < snapshot.Garage.Vehicles.Count ? "      },\n" : "      }\n");
             }
+            sb.Append("    ],\n");
+            sb.Append("    \"partInventory\": [\n");
+            for (int p = 0; p < snapshot.Garage.PartInventory.Count; p++)
+            {
+                InstalledPartRecord part = snapshot.Garage.PartInventory[p];
+                sb.Append("      {\n");
+                AppendJsonProp(sb, "partId", part.PartId, 8, true);
+                AppendJsonProp(sb, "displayName", part.DisplayName, 8, true);
+                AppendJsonProp(sb, "origin", part.Origin.ToString(), 8, true);
+                AppendJsonProp(sb, "salvageValueCredits", part.SalvageValueCredits, 8, false);
+                sb.Append(p + 1 < snapshot.Garage.PartInventory.Count ? "      },\n" : "      }\n");
+            }
             sb.Append("    ]\n");
             sb.Append("  },\n");
 
@@ -217,6 +229,18 @@ namespace Blacktop.Core.Persistence
             garage.HospitalRespawnCount = GetInt(garageObj, "hospitalRespawnCount");
             garage.ImpoundCount = GetInt(garageObj, "impoundCount");
             garage.LowestTierPveClearCount = GetInt(garageObj, "lowestTierPveClearCount");
+
+            // T3-4: optional; pre-Phase-3 saves have no "partInventory" and load with an empty inventory.
+            List<object?> inventoryArr = GetArr(garageObj, "partInventory");
+            for (int p = 0; p < inventoryArr.Count; p++)
+            {
+                Dictionary<string, object?> po = AsObj(inventoryArr[p]);
+                garage.PartInventory.Add(new InstalledPartRecord(
+                    partId: GetStr(po, "partId"),
+                    displayName: GetStr(po, "displayName"),
+                    origin: (PartOwnershipOrigin)Enum.Parse(typeof(PartOwnershipOrigin), GetStr(po, "origin")),
+                    salvageValueCredits: GetInt(po, "salvageValueCredits")));
+            }
 
             Dictionary<string, object?> notoObj = GetObj(root, "notoriety");
             StreetNotorietyState notoriety = new StreetNotorietyState(
