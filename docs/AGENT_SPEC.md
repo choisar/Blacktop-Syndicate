@@ -1,8 +1,8 @@
 # Blacktop Syndicate — AI Agent Design Contract
 
-version: 1.4  
-updated: 2026-12-12  
-source_of_truth: `docs/GDD_human_ko.md` v1.4 and explicit subsequent user decisions  
+version: 1.5  
+updated: 2026-12-16  
+source_of_truth: `docs/GDD_human_ko.md` v1.5 and explicit subsequent user decisions  
 status_vocabulary: AGREED | DIRECTION | DEFERRED | PROPOSED
 
 ## 0. Agent instructions
@@ -15,7 +15,7 @@ status_vocabulary: AGREED | DIRECTION | DEFERRED | PROPOSED
 6. When a request conflicts with an `AGREED` rule, surface the conflict and ask for a decision rather than silently altering the design.
 7. Keep race rankings (`official_race_ranking`, `illegal_race_ranking`) independent from insurance risk and street notoriety.
 8. **Strict Architecture Guardrail:** Never couple physics simulation with rendering/UI, never judge collision intent/fault inside the physics solver, never mutate domain states (`InsuranceRiskState`, `StreetNotorietyState`, `RaceCompetitionState`) inside physics/collision handlers, and never branch on game mode (`if (session == heist)`) inside the physics core (use injected `PhysicsProfile` and session capability flags).
-9. **Engine Portability & Monorepo Guardrail:** MVP uses a monorepo layout (`docs/`, `core/`, `tests/`, `unity/`). `core/` targets `.NET Standard 2.1` and MUST enforce `"noEngineReferences": true` in its Unity `.asmdef`, importing zero `UnityEngine` or `MonoBehaviour` types so `dotnet test` runs headlessly and full-production engine portability (`PRODUCTION-ENGINE` = `DEFERRED`) is preserved.
+9. **Engine Ownership & Hybrid Monorepo Guardrail (`PRODUCTION-ENGINE` = `AGREED (Unity 6)`):** `Unity 6` is the locked production engine. Live runtime vehicle rigid-body motion (`Rigidbody`), 4-wheel raycast suspension/tire forces, 3D V2V & barrier collisions (`OnCollisionEnter`), physical tether joints (`SpringJoint`), and `Rigidbody` detached parts are owned by Unity 6 PhysX (`unity/`). Pure C# `core/` (`.NET Standard 2.1`, `"noEngineReferences": true`, zero `UnityEngine`/`MonoBehaviour` imports) owns all domain rules (`Police`, `Insurance`, `Garage`, `Race`, `Heist`, `GameFlow`, `Diagnostics`, `Persistence`), unidirectional `FactEventBus` & `PreImpactKinematicsRecorder`, `PhysicsProfile` / `VehicleSpec` / `VehicleSetup` / `PowertrainAndBrakeSolver` / `VehicleDamageModel`, observable telemetry (`PlayerObservableTelemetryBundle`), and headless reference simulation for `dotnet test`.
 
 ---
 
@@ -45,11 +45,12 @@ status_vocabulary: AGREED | DIRECTION | DEFERRED | PROPOSED
 
 ## 2. Core invariants
 
-### ARCH-01: pure C# 6-DOF ownership, monorepo layout & unidirectional Fact Events (FUNDAMENTAL)
-- **Monorepo & Tech Stack:** Repository layout is `docs/` (specs), `core/` (`.NET Standard 2.1` pure C# simulation & domain library with Unity `.asmdef` `"noEngineReferences": true`), `tests/` (headless `dotnet test` suite), and `unity/` (Unity 6 presentation/input/audio/scene adapter). Final full-production engine (`Unity 6` vs `Unreal Engine 5 C++`) remains `DEFERRED`.
-- **Pure C# 6-DOF Simulation Ownership:** `core/` runs on a deterministic **Fixed Timestep** and directly owns 6-DOF vehicle rigid-body integration (position, orientation, linear/angular velocity), drivetrain/suspension/tire/thermal/wear/damage state, vehicle-to-vehicle collision resolution, and external-force integration hooks.
-- **World Geometry Port (`IWorldCollisionQuery`):** Static 3D road/terrain/wall geometry queries (raycasts/sweeps) are abstracted behind a pure C# `IWorldCollisionQuery` interface—implemented by a thin Unity physics query adapter in `unity/` and analytic track surfaces in `tests/`.
-- **Unidirectional Fact Events & Per-Actor Context:** The physics engine emits immutable **Fact Events** only and NEVER judges fault/intent or mutates domain states. Collision fact events carry instantaneous impact physics **plus pure pre-impact kinematic/input facts** (short window summary of steering, throttle, brake, velocity) and **paired per-party context metadata** (`SourceActorContext`, `TargetActorContext` containing each party's active session ID, session type, and participant/NPC role).
+### ARCH-01: Unity 6 PhysX hybrid runtime, pure C# domain core & unidirectional Fact Events (FUNDAMENTAL)
+- **Monorepo & Tech Stack (`PRODUCTION-ENGINE` = `AGREED (Unity 6)`):** Repository layout is `docs/` (specs), `core/` (`.NET Standard 2.1` pure C# domain, powertrain, damage, telemetry & reference simulation library with `"noEngineReferences": true`), `tests/` (headless `dotnet test` suite), and `unity/` (Unity 6 PhysX vehicle physics, `Rigidbody`, `BoxCollider`, `SpringJoint` tethers, rendering, input, audio & HUD).
+- **Hybrid Physics & Domain Ownership:**
+  - `unity/` PhysX (`UnityPhysxVehicleController`) owns live runtime vehicle rigid-body motion (`Rigidbody`), 4-wheel `Physics.RaycastNonAlloc` suspension/tire forces, 3D V2V & barrier collisions (`OnCollisionEnter`), physical `SpringJoint` tether constraints, and `Rigidbody` detached flying parts.
+  - `core/` owns `VehicleSpec`, `VehicleSetup`, `PhysicsProfile`, `PowertrainAndBrakeSolver`, `VehicleDamageModel`, observable telemetry (`PlayerObservableTelemetryBundle`), all domain services (`Police`, `Insurance`, `Garage`, `Race`, `Heist`, `GameFlow`, `Diagnostics`, `Persistence`), and a pure C# reference `VehicleSimulation` for deterministic headless `dotnet test` verification.
+- **Unidirectional Fact Events & Per-Actor Context:** The physics/collision layer (`UnityPhysxVehicleController` / `VehicleSimulationWorld`) emits immutable **Fact Events** only and NEVER judges fault/intent or mutates domain states. Collision fact events carry instantaneous impact physics **plus pure pre-impact kinematic/input facts** (`PreImpactKinematicsSummary`) and **paired per-party context metadata** (`SourceActorContext`, `TargetActorContext`).
 - **Domain Intent Evaluation:** Downstream `ICollisionIntentEvaluator` (exact thresholds/formula `DEFERRED`) interprets `VehicleCollision` fact payloads to classify accidental contact vs deliberate harm/disruption before notifying `InsuranceRiskState`.
 
 ### PHYS-01: single physics core & unified 2-profile (`COMPETITIVE` vs `STREET_ACTION`) architecture
@@ -180,7 +181,7 @@ Runtime Flow:
 
 ## 5. Deferred decision registry
 
-- `PRODUCTION-ENGINE`: Final full-production engine (`Unity 6` vs `Unreal Engine 5 C++`), decided after MVP validation.
+- `PRODUCTION-ENGINE`: **AGREED (`Unity 6`)** — locked on `arch/unity-physx-hybrid` (v1.5) to leverage Unity PhysX `Rigidbody`, `OnCollisionEnter`, `SpringJoint`, and `Rigidbody` debris while retaining Pure C# `core/` domain/telemetry/rules.
 - `INS-FORMULA`: Risk accumulation weights, rise/fall cycle recovery penalty equation, time decay, price-band multipliers, tier thresholds.
 - `INS-POLICY`: Real-world vs game-world billing dates, low-mileage brackets, mode-by-mode coverage tables (including heist self-damage), absolute premiums/deductibles, storage insurance, nonpayment.
 - `RACE-RANK`: Official and illegal race ranking algorithms (**MMR/Elo NOT agreed**), official `safety_rating` formula.
@@ -196,10 +197,7 @@ Runtime Flow:
 ## 6. Acceptance checks for future agent work
 
 - If `core/` imports `UnityEngine`, `MonoBehaviour`, or lacks `"noEngineReferences": true` in its `.asmdef`, **reject**: violates `ARCH-01`.
-- If `UnityEngine.Rigidbody` / `WheelCollider` owns vehicle motion instead of `core/` 6-DOF integration + `IWorldCollisionQuery`, **reject**: violates `ARCH-01`.
-- If a document or module splits into 3 profiles (`OPEN_WORLD != ACTION_HEIST`) causing shared-world durability asymmetry, **reject**: v1.4 unified shared open-world/illegal-race/heist onto `STREET_ACTION` alongside isolated `COMPETITIVE`.
-- If official race entry auto-heals wear/damage or resets garage condition instead of running technical scrutineering, **reject**: violates `RACE-01`.
-- If the physics solver judges collision malice/intent directly or mutates domain state instead of emitting unidirectional Fact Events with pre-impact kinematics and paired `ActorContext`, **reject**: violates `ARCH-01`.
+- If `UnityPhysxVehicleController` or `VehicleSimulation` judges collision malice/intent directly or mutates domain state instead of emitting unidirectional Fact Events with pre-impact kinematics and paired `ActorContext`, **reject**: violates `ARCH-01`.
 - If `POLICE-02` applies the zero-remainder `-1/+1` shift when `P < 2N` (e.g., turning `P=3, N=3` into `2:1:0` and leaving an active fugitive with `0` police units), **reject**: violates `POLICE-02` (`P >= 2N` required).
 - If wrecking a car within police capture range during an active pursuit sends the player to hospital respawn without `PlayerArrested`, **reject**: violates `POLICE-01`.
 - If civilian NPC traffic bumps directly spike `insurance_risk_score` like PvP player attacks, **reject**: violates `INS-01`.

@@ -367,6 +367,163 @@ namespace Blacktop.Core.Physics
             RefreshStateAndVisualSnapshot();
         }
 
+        /// <summary>
+        /// Applies an external collision impact (e.g. from Unity PhysX OnCollisionEnter) directly to the pure C#
+        /// zone/subsystem damage model without overwriting external rigid-body kinematics (ARCH-01).
+        /// </summary>
+        public void ApplyExternalImpactToDamageModel(
+            in Vec3 localPoint,
+            in Vec3 localNormal,
+            double impulseNewtonSec,
+            double damageMultiplier = 1.0)
+        {
+            if (impulseNewtonSec <= 2200.0)
+                return;
+
+            double scale = _activeProfile.CollisionDamageScale * MathUtil.Clamp01(damageMultiplier);
+            _damageModel.ApplyImpact(in localPoint, in localNormal, impulseNewtonSec, scale, _spec.ChassisHalfExtents);
+            _cumulativeDamageNormalized = System.Math.Max(_cumulativeDamageNormalized, _damageModel.OverallDamageNormalized);
+
+            VehiclePhysicalState s = CurrentState;
+            CurrentState = new VehiclePhysicalState(
+                s.Tick,
+                s.ElapsedSeconds,
+                s.CumulativeDistanceMeters,
+                s.Position,
+                s.Orientation,
+                s.LinearVelocity,
+                s.AngularVelocity,
+                s.SpeedMetersPerSecond,
+                s.ForwardSpeedMps,
+                s.LateralSpeedMps,
+                s.LongitudinalG,
+                s.LateralG,
+                s.YawRateDegPerSec,
+                s.Powertrain,
+                s.FrontLeft,
+                s.FrontRight,
+                s.RearLeft,
+                s.RearRight,
+                _cumulativeDamageNormalized,
+                s.FrontTireSlipIntensity,
+                s.RearTireSlipIntensity,
+                impulseNewtonSec,
+                _damageModel.ToSnapshot());
+        }
+
+        /// <summary>
+        /// Steps the pure C# PowertrainAndBrakeSolver using wheel speeds/slips from an external rigid-body backend
+        /// (e.g. Unity PhysX), returning causal rear axle drive torque and front/rear axle brake torques.
+        /// </summary>
+        public PowertrainState StepExternalPowertrain(
+            in VehicleInputFrame input,
+            in Vec3 worldVelocity,
+            in Quat worldOrientation,
+            in WheelDynamicState[] externalWheels,
+            double fixedDt,
+            out double totalRearDriveTorqueNm,
+            out double frontAxleBrakeTorqueNm,
+            out double rearAxleBrakeTorqueNm)
+        {
+            if (externalWheels == null || externalWheels.Length < 4)
+                throw new ArgumentException("External wheels array must have length 4.", nameof(externalWheels));
+
+            for (int i = 0; i < 4; i++)
+                _wheels[i] = externalWheels[i];
+
+            _rigidBody.LinearVelocity = worldVelocity;
+            _rigidBody.Orientation = worldOrientation;
+
+            VehicleDamageSnapshot dmg = _damageModel.ToSnapshot();
+            VehicleInputFrame effectiveInput = dmg.IsWrecked
+                ? new VehicleInputFrame(
+                    throttle: 0.0,
+                    brake: System.Math.Max(input.Brake, 0.35),
+                    steer: 0.0,
+                    handbrake: input.Handbrake,
+                    clutchDisengage: 1.0,
+                    manualShiftDelta: 0,
+                    autoShiftAssist: input.AutoShiftAssist,
+                    nitrousPressed: false,
+                    requestElectronicAssists: false)
+                : input;
+
+            PowertrainAndBrakeSolver.StepPowertrainAndBrakes(
+                _spec,
+                _setup,
+                _activeProfile,
+                _sessionCapabilities,
+                effectiveInput,
+                _rigidBody,
+                ref _powertrain,
+                _wheels,
+                _driveTorqueScratch,
+                _brakeTorqueScratch,
+                _effectiveWheelInertiaScratch,
+                fixedDt,
+                dmg.EngineTorqueMultiplier,
+                dmg.CoolingDamage);
+
+            totalRearDriveTorqueNm = _driveTorqueScratch[2] + _driveTorqueScratch[3];
+            frontAxleBrakeTorqueNm = _brakeTorqueScratch[0] + _brakeTorqueScratch[1];
+            rearAxleBrakeTorqueNm = _brakeTorqueScratch[2] + _brakeTorqueScratch[3];
+            return _powertrain;
+        }
+
+        /// <summary>
+        /// Synchronizes observable state and visual snapshots from an external rigid-body physics backend
+        /// (e.g. Unity PhysX) so telemetry, audio, diagnostics, and domain services stay seamlessly unified.
+        /// </summary>
+        public void SyncFromExternalPhysicsBackend(
+            in VehiclePhysicalState externalState,
+            in VehicleVisualSnapshot externalVisualSnapshot,
+            in VehicleInputFrame lastInput,
+            in PowertrainState updatedPowertrain)
+        {
+            _rigidBody.Position = externalState.Position;
+            _rigidBody.Orientation = externalState.Orientation;
+            _rigidBody.LinearVelocity = externalState.LinearVelocity;
+            _rigidBody.AngularVelocity = externalState.AngularVelocity;
+
+            _wheels[0] = externalState.FrontLeft;
+            _wheels[1] = externalState.FrontRight;
+            _wheels[2] = externalState.RearLeft;
+            _wheels[3] = externalState.RearRight;
+
+            _powertrain = updatedPowertrain;
+            _tick = externalState.Tick;
+            _elapsedSeconds = externalState.ElapsedSeconds;
+            _cumulativeDistanceMeters = externalState.CumulativeDistanceMeters;
+            _cumulativeDamageNormalized = System.Math.Max(_cumulativeDamageNormalized, externalState.CumulativeStructuralDamageNormalized);
+
+            LastInput = lastInput;
+            CurrentState = new VehiclePhysicalState(
+                externalState.Tick,
+                externalState.ElapsedSeconds,
+                externalState.CumulativeDistanceMeters,
+                externalState.Position,
+                externalState.Orientation,
+                externalState.LinearVelocity,
+                externalState.AngularVelocity,
+                externalState.SpeedMetersPerSecond,
+                externalState.ForwardSpeedMps,
+                externalState.LateralSpeedMps,
+                externalState.LongitudinalG,
+                externalState.LateralG,
+                externalState.YawRateDegPerSec,
+                updatedPowertrain,
+                externalState.FrontLeft,
+                externalState.FrontRight,
+                externalState.RearLeft,
+                externalState.RearRight,
+                _cumulativeDamageNormalized,
+                externalState.FrontTireSlipIntensity,
+                externalState.RearTireSlipIntensity,
+                externalState.LastCollisionImpulseNewtonSec,
+                _damageModel.ToSnapshot());
+            CurrentVisualSnapshot = externalVisualSnapshot;
+        }
+
         public VehiclePhysicalState Step(in VehicleInputFrame input, double fixedDt = DefaultFixedDeltaTime)
         {
             if (fixedDt <= 0.0)
