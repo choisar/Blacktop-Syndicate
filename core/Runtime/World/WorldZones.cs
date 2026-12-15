@@ -148,7 +148,8 @@ namespace Blacktop.Core.World
 
         /// <summary>
         /// Prototype 4-district layout (T3-1): a 2x2 grid of 400 m blocks around the origin.
-        /// The existing 210 m ring circuit sits inside the circuit block. [Prototype / Non-Final — WORLD-CONTENT DEFERRED]
+        /// Note: the Phase 2 ring circuit (radius 210 m around the origin) overlaps all four blocks; the scene layout must
+        /// move it into the circuit block or these bounds must be adjusted. [Prototype / Non-Final — WORLD-CONTENT DEFERRED]
         /// </summary>
         public static WorldZoneLayout CreatePrototypeDistrict()
         {

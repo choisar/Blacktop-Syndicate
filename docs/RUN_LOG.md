@@ -1,7 +1,19 @@
 # Blacktop Syndicate — 무인 실행 로그 (`RUN_LOG.md`)
 
 **명세:** [`docs/RUN_SPEC.md`](./RUN_SPEC.md) · **브랜치:** `claude/project-thread-585f1t` · **시작:** 2026-12-15 17:45 UTC  
-**기준선:** `main` `3fe0c95`, `dotnet test -c Release -warnaserror` = **102/102 통과** (클라우드, .NET SDK 8.0.134)
+**기준선:** `main` `3fe0c95`, `dotnet test -c Release -warnaserror` = **102/102 통과** (클라우드, .NET SDK 8.0.134)  
+**종료 결과:** 실행 task 13개(R00~R12) 모두 완료, **164/164 통과** (신규 테스트 62개), 경고 0. `main` 병합 없음. PR: [#3](https://github.com/choisar/Blacktop-Syndicate/pull/3) (초안)
+
+## 먼저 보실 것 (5분 요약)
+
+1. **리뷰가 필요한 기존 동작 변경 3건**
+   - R05: `PrototypeCollisionIntentEvaluator` — 가해자가 시민/경찰/하이스트 NPC면 PvP로 분류하지 않음 (INS-01 맞춤).
+   - R01: `VehicleSpec`에 구동방식 선택 인자 추가(기본 RWD, 기존 RS-30T 연산 경로 그대로).
+   - R02/R11: 세이브 JSON에 `partInventory`, `raceState.history` 키 추가. 구 세이브는 그대로 로드됨(테스트로 확인).
+2. **기존 테스트 수정 1건:** R03에서 `Diagnostics/` 파일 개수를 2개로 고정하던 단언을 `>= 2`로 완화 (금지 토큰 스캔은 그대로).
+3. **Unity 스크립트는 하나도 안 건드림.** 대신 PC에서 할 일 `U-01`~`U-09`와 게이트 실행을 아래에 정리. 가장 먼저 할 일은 U-01(FWD/AWD 토크가 아직 Unity에서 후륜으로만 감).
+4. **결정 대기:** 아래 "사용자 결정 대기" — 특히 [`economy_sim_report.md`](./economy_sim_report.md)의 관찰 5개와 [`NETWORK_DECISION_MEMO.md`](./NETWORK_DECISION_MEMO.md)의 질문 5개.
+5. **건너뛴 로드맵:** T3-7(정식 UI·URP, Unity 전용), T3-8(실주행 튜닝), T4-2~T4-9·T4-12(NETWORK 등 결정 게이트 미결), T5 전체(Phase 4 미완 + 결정 게이트). 사유는 표 아래.
 
 ## 한눈에 보기
 
@@ -19,6 +31,11 @@
 | R09 | T3-11 | ✅ (core) | `[R09]` | 159/159 (+1) | R01~R08 통합 테스트, task_phase3·HANDOFF 갱신 |
 | R10 | T4-11 | ✅ | `[R10]` | 161/161 (+2) | 헤드리스 경제·보험 시뮬레이터 + 리포트 |
 | R11 | T4-10 | ✅ (축소) | `[R11]` | 164/164 (+3) | 레이스 결과 기록 세이브 누락 수정 (랭킹 없음) |
+| R12 | T4-1 | ✅ (문서) | `[R12]` | 164/164 | 네트워크 결정 메모 (3안·전송 계층·질문 5개) |
+| — | T3-7 | ⏭ 건너뜀 | — | — | Unity 전용 (uGUI/UI Toolkit·URP 라이트·노면 오디오) |
+| — | T3-8 | ⏭ 건너뜀 | — | — | 실주행 피드백 기반 PhysX 튜닝 → PC 필요 |
+| — | T4-2~T4-9, T4-12 | ⏭ 건너뜀 | — | — | `NETWORK`·`WORLD-CONTENT`·`INS-POLICY` 등 Phase 4 결정 게이트 미결 (PR #2 초안 기준) |
+| — | T5-1~T5-12 | ⏭ 건너뜀 | — | — | Phase 4 선행 + 결정 게이트 |
 
 ## 사용자 결정 대기
 
@@ -31,18 +48,20 @@
 - **INS-FORMULA / INS-POLICY (R10):** [`economy_sim_report.md`](./economy_sim_report.md) §3 관찰 5개 — PvP 처벌 강도, 보험료 청구 주기, 사고 후 회복 초기화 여부, 가격대 배율 폭. 숫자는 현재 프로토타입 상수 그대로.
 - **WORLD-CONTENT / POLICE-EDGE (R10):** 하이스트 보상 대비 체포 비용, 악명 상한·감쇠 유무.
 - **RACE-RANK (R11):** 공식/불법 레이스 랭킹·`safety_rating` 공식. 결과 원자료만 저장하고 산정은 하지 않음. 레이스 이벤트 캘린더도 `WORLD-CONTENT` 결정 후로 미룸.
+- **NETWORK 결정 질문 5개 (R12):** [`NETWORK_DECISION_MEMO.md`](./NETWORK_DECISION_MEMO.md) §4 — 토폴로지, 세션 인원, 전송 계층, 호스팅 예산, 안티치트 범위.
 
 ## Unity(PC)에서만 확인 가능한 항목
 
 - **U-01 (R01):** `UnityPhysxVehicleController`가 아직 `StepExternalPowertrain(..., out totalRearDriveTorqueNm, ...)`의 **후륜 합계만** 사용함 → FWD/AWD 차량은 Unity에서 여전히 후륜구동으로 달림. 새 `VehicleSimulation.GetLastDriveTorqueNm(WheelIndex)`로 4륜 각각의 토크를 읽어 PhysX 휠에 적용하도록 바꿔야 함. 이어서 4종 절차적 외형 프리셋, 차량 전환 UI, Play Mode 4종 주행 확인.
 - **U-02 (R02):** 개러지 상점/장착 UI(`PartsShopService` 호출), 장착 후 `PartEffectComposer.ComposeSpec/ComposeSetup` 결과를 `UnityPhysxVehicleController`·`VehicleSimulationBridge`에 다시 주입, 검차 화면에 `PartLoadoutSummary` 표시.
 - **U-03 (R03):** 개러지/결과 화면에 진단 3계층 메뉴 연결 (무료 NPC 진단, 크레딧 비교 보고서 구매, 유료 AI 버튼은 비활성 표시).
-- **U-04 (R04):** 4구역 씬/도로 타일 배치(현재 210m 원형 서킷은 서킷 블록 안), `WorldZoneTracker.Update` 결과로 `VehicleSimulation.SwitchPhysicsProfile` 호출, `UnitySurfaceGripTag`에 `SurfaceGripTable` 값 연결, 미니맵·웨이포인트, 기존 게임 모드 3종이 새 맵에서 동작하는지 Play Mode 확인.
+- **U-04 (R04):** 4구역 씬/도로 타일 배치(**주의:** 기존 원형 서킷은 원점 중심 반경 210m라 프로토타입 2×2 블록 네 곳에 모두 걸침 → 서킷을 서킷 블록(+X, −Z)으로 옮기거나 `CreatePrototypeDistrict` 좌표를 씬에 맞게 조정), `WorldZoneTracker.Update` 결과로 `VehicleSimulation.SwitchPhysicsProfile` 호출, `UnitySurfaceGripTag`에 `SurfaceGripTable` 값 연결, 미니맵·웨이포인트, 기존 게임 모드 3종이 새 맵에서 동작하는지 Play Mode 확인.
 - **U-05 (R05):** `CivilianTrafficScheduler.Step` 이벤트로 경량 PhysX 시민 차량 6~10대 풀을 스폰/재배치(`ActorRole.CivilianNpc` 컨텍스트로 `VehicleCollisionFact` 발행), `AiVehicleDriverController`로 레인 추종, Play Mode에서 다수 충돌 후 보험위험도 0 표시 확인.
 - **U-06 (R06):** 차단벽·스파이크 스트립 프리팹 배치(`PoliceTacticsPlanner` 단계에 따라), `SpikeStripInstance.ResolveContacts` 호출, `UnityPhysxVehicleController` 타이어 마찰에 `GetWheelPunctureSeverity` 반영(현재 PhysX 측은 펑처를 모름), PIT 유닛에 `SelectPursuitLateralOffsetMeters` 적용, 휠 탈락 시각화 확인.
 - **U-07 (R07):** 현금수송차(호위 차량 포함)·유조 트레일러 스폰, 안전가옥 위치를 실제 맵에 배치(현재 (-300, -300) 가정), 매 FixedUpdate에 `HeistTickObservation` 구성(테더 연결은 `SpringJoint` 상태, 추격 이탈은 `PursuitEncounterRuntime` 결과)해서 `MultiStageHeistRuntime.Step` 호출, HUD에 현재 단계·유지 시간 표시, Play Mode 두 미션 완주.
 - **U-08 (R08):** 실제 전송 계층 선택 후(R12 메모 참고) 호스트+더미 클라이언트 2개로 V2V 충돌·다인 경찰 배분·PvP 가중을 Play Mode에서 확인. 서버 측 PhysX 충돌은 `ReportServerObservedCollision`으로 연결.
 - **Gate (R09):** 위 U-01~U-08 반영 후 `powershell -ExecutionPolicy Bypass -File scripts/run_eval.ps1 -Label phase3-core -Recompile -PlayModeSmoke -CaptureGameView` 실행 → Stage 1~3 PASS·`consoleErrors=0` 확인. 새 core 파일의 `.meta`는 무작위 GUID로 커밋했으므로 Unity가 재생성하지 않는지도 같이 확인.
+- **U-09 (R12):** 고른 전송 계층으로 8대 주행 + V2V 충돌 + 테더 1쌍 측정 스파이크(대역폭, 150ms RTT·2% 손실 오차, 서버 CPU).
 
 ## Task별 상세
 
@@ -160,3 +179,10 @@
 - 변경: `GaragePersistenceSerializer`의 `raceState`에 `history` 배열(레이스 ID·드라이버·차량·순위·기록·공식 여부·순위 확정·결승 후 추격 지속) 저장/로드. 키가 없는 구 세이브는 빈 기록으로 로드.
 - 하지 않은 것: 이벤트 캘린더(맵·콘텐츠 결정 필요, `WORLD-CONTENT`), 순위/레이팅 산정(`RACE-RANK` DEFERRED). 리플렉션 테스트로 레이스 도메인에 `Rank/Elo/Mmr/Leaderboard` 이름의 공개 API가 없음을 고정.
 - 검증함: 공식·불법 결과 2건 모든 필드 왕복, 구 세이브 호환, 랭킹 API 부재.
+
+### R12 — 네트워크 토폴로지 결정 메모 (`T4-1` 문서 부분)
+- 상태: ✅ 완료 (문서만) · 코드 변경 없음
+- 결과: [`docs/NETWORK_DECISION_MEMO.md`](./NETWORK_DECISION_MEMO.md) — 전용 서버/호스트/결정론 롤백 3안 비교, 전송 계층 후보 3개(Unity Netcode 7.2 GhostObject, NGO, Photon Fusion 2), 호스팅 주의, 결정 질문 5개. 웹 조사 출처·조회일 포함.
+- 눈여겨볼 점: Unity가 2026-11-05에 공개한 GameObject 예측(GhostObject, Unity Netcode 7.2)은 **Unity 6000.7 이상**이 필요한데 이 저장소가 정확히 `6000.7.0f1`. Unity의 Multiplay 호스팅은 2026-04-01 지원 종료.
+- 추천(결정은 사용자): 계정 경제(보험·악명)가 핵심이라 전용 서버 권한(A안) 기본, 호스트 모드는 개발용.
+- 검증 못 함: 대역폭·RTT·PhysX 발산 측정 스파이크(Unity 필요).
