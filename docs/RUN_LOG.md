@@ -10,15 +10,17 @@
 | R00 | — | ✅ | `[R00]` | 102/102 | 명세·로그 작성 |
 | R01 | T3-3 | ✅ | `[R01]` | 112/112 (+10) | 차량 4종 + FWD/RWD/AWD 토크 배분 |
 | R02 | T3-4 | ✅ | `[R02]` | 121/121 (+9) | 부품 6종·상점·슬롯 교체·인벤토리 세이브 |
+| R03 | T3-10 | ✅ | `[R03]` | 126/126 (+5) | 진단 3계층 + 유료 AI 인터페이스 스텁 |
 
 ## 사용자 결정 대기
 
-(실행 중 추가)
+- **AI-BILLING (R03):** 유료 AI 가격·토큰 팩·LLM 공급자. 지금은 오프라인 스텁만 있고 과금 0. 결정 전까지 손대지 않음.
 
 ## Unity(PC)에서만 확인 가능한 항목
 
 - **U-01 (R01):** `UnityPhysxVehicleController`가 아직 `StepExternalPowertrain(..., out totalRearDriveTorqueNm, ...)`의 **후륜 합계만** 사용함 → FWD/AWD 차량은 Unity에서 여전히 후륜구동으로 달림. 새 `VehicleSimulation.GetLastDriveTorqueNm(WheelIndex)`로 4륜 각각의 토크를 읽어 PhysX 휠에 적용하도록 바꿔야 함. 이어서 4종 절차적 외형 프리셋, 차량 전환 UI, Play Mode 4종 주행 확인.
 - **U-02 (R02):** 개러지 상점/장착 UI(`PartsShopService` 호출), 장착 후 `PartEffectComposer.ComposeSpec/ComposeSetup` 결과를 `UnityPhysxVehicleController`·`VehicleSimulationBridge`에 다시 주입, 검차 화면에 `PartLoadoutSummary` 표시.
+- **U-03 (R03):** 개러지/결과 화면에 진단 3계층 메뉴 연결 (무료 NPC 진단, 크레딧 비교 보고서 구매, 유료 AI 버튼은 비활성 표시).
 
 ## Task별 상세
 
@@ -49,3 +51,13 @@
 - 검증함: 구매·잔액 부족·미등록 부품, 슬롯 교체, 압류 거부, 유효 스펙 수치(토크·브레이크·μ·관성·질량), Stage2 터보 장착 시 10초 후 속도 증가(시뮬레이션), 티어 3 부품이 티어 2 클래스 검차에서 실패, 폐차 시 애프터마켓만 회수, `ReliefGrant`에 애프터마켓 장착 가능하지만 순정 이식은 여전히 불가·폐차 지급 0, 세이브 왕복과 구 포맷 호환.
 - 검증 못 함: 개러지 상점 UI(U-02).
 - 참고: 시뮬레이션에서 RS-30T는 출발 구간이 트랙션 한계라 터보 효과가 초반 3~5초에는 거의 안 보이고 10초 구간에서 드러남.
+
+### R03 — 진단 3계층 경계 (`T3-10` core)
+- 상태: ✅ 완료 · 테스트 126/126 (신규 5: `tests/DiagnosticsTierBoundaryTests.cs`)
+- 변경 (`core/Runtime/Diagnostics/DiagnosticsTierService.cs` 신규):
+  - `DiagnosticsTierService`: ① 무료 NPC 진단(크레딧 불변) ② 게임머니 비교 보고서(기본 750 크레딧, 잔액 부족 시 거부·미차감, 보고서 생성 실패 시 미차감) ③ 유료 AI 상담 요청(게임 크레딧과 무관).
+  - `IPaidAiEngineerAdvisor.RequestAdvice(PlayerObservableTelemetryBundle, string)` — 입력 타입을 번들 + 질문 텍스트로 고정(AI-01).
+  - `OfflinePaidAiEngineerAdvisorStub`: 네트워크 호출 없음, 과금 0, 항상 "AI-BILLING DEFERRED" 비활성 응답.
+- 검증함: 3계층 크레딧 동작, 리플렉션으로 인터페이스 파라미터가 번들·문자열뿐인지, 스텁 출력에 비공개 솔버 상수 이름이 없음, 유료 계층이 게임 크레딧을 건드리지 않음.
+- 기존 테스트 1건 수정: `NpcEngineerDiagnosticsTests.DiagnosticsSourceFiles_NeverReferencePrivateSolverConstants`가 `Diagnostics/` 파일 수를 **정확히 2개**로 고정하고 있어 `>= 2`로 완화. 새 파일도 동일하게 금지 토큰 스캔을 통과함 (가드 자체는 약화되지 않음).
+- 검증 못 함: 진단 메뉴 UI(U-03).
