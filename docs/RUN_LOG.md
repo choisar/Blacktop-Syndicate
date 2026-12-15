@@ -11,16 +11,19 @@
 | R01 | T3-3 | ✅ | `[R01]` | 112/112 (+10) | 차량 4종 + FWD/RWD/AWD 토크 배분 |
 | R02 | T3-4 | ✅ | `[R02]` | 121/121 (+9) | 부품 6종·상점·슬롯 교체·인벤토리 세이브 |
 | R03 | T3-10 | ✅ | `[R03]` | 126/126 (+5) | 진단 3계층 + 유료 AI 인터페이스 스텁 |
+| R04 | T3-1 | ✅ | `[R04]` | 132/132 (+6) | 4구역·노면 그립·프로파일 전환(히스테리시스) |
 
 ## 사용자 결정 대기
 
 - **AI-BILLING (R03):** 유료 AI 가격·토큰 팩·LLM 공급자. 지금은 오프라인 스텁만 있고 과금 0. 결정 전까지 손대지 않음.
+- **WORLD-CONTENT (R04):** 프로토타입 맵은 400m 블록 4개 가정. 실제 맵 규모·구역 배치는 결정 필요(지금은 표기만).
 
 ## Unity(PC)에서만 확인 가능한 항목
 
 - **U-01 (R01):** `UnityPhysxVehicleController`가 아직 `StepExternalPowertrain(..., out totalRearDriveTorqueNm, ...)`의 **후륜 합계만** 사용함 → FWD/AWD 차량은 Unity에서 여전히 후륜구동으로 달림. 새 `VehicleSimulation.GetLastDriveTorqueNm(WheelIndex)`로 4륜 각각의 토크를 읽어 PhysX 휠에 적용하도록 바꿔야 함. 이어서 4종 절차적 외형 프리셋, 차량 전환 UI, Play Mode 4종 주행 확인.
 - **U-02 (R02):** 개러지 상점/장착 UI(`PartsShopService` 호출), 장착 후 `PartEffectComposer.ComposeSpec/ComposeSetup` 결과를 `UnityPhysxVehicleController`·`VehicleSimulationBridge`에 다시 주입, 검차 화면에 `PartLoadoutSummary` 표시.
 - **U-03 (R03):** 개러지/결과 화면에 진단 3계층 메뉴 연결 (무료 NPC 진단, 크레딧 비교 보고서 구매, 유료 AI 버튼은 비활성 표시).
+- **U-04 (R04):** 4구역 씬/도로 타일 배치(현재 210m 원형 서킷은 서킷 블록 안), `WorldZoneTracker.Update` 결과로 `VehicleSimulation.SwitchPhysicsProfile` 호출, `UnitySurfaceGripTag`에 `SurfaceGripTable` 값 연결, 미니맵·웨이포인트, 기존 게임 모드 3종이 새 맵에서 동작하는지 Play Mode 확인.
 
 ## Task별 상세
 
@@ -61,3 +64,12 @@
 - 검증함: 3계층 크레딧 동작, 리플렉션으로 인터페이스 파라미터가 번들·문자열뿐인지, 스텁 출력에 비공개 솔버 상수 이름이 없음, 유료 계층이 게임 크레딧을 건드리지 않음.
 - 기존 테스트 1건 수정: `NpcEngineerDiagnosticsTests.DiagnosticsSourceFiles_NeverReferencePrivateSolverConstants`가 `Diagnostics/` 파일 수를 **정확히 2개**로 고정하고 있어 `>= 2`로 완화. 새 파일도 동일하게 금지 토큰 스캔을 통과함 (가드 자체는 약화되지 않음).
 - 검증 못 함: 진단 메뉴 UI(U-03).
+
+### R04 — 오픈월드 구역 레지스트리 (`T3-1` core)
+- 상태: ✅ 완료 · 테스트 132/132 (신규 6: `tests/WorldZoneTransitionTests.cs`)
+- 변경 (`core/Runtime/World/WorldZones.cs` 신규):
+  - `WorldZoneKind`(도심/고속도로/항만/서킷), `RoadSurfaceKind` + `SurfaceGripTable`(1.0 / 0.82 / 0.65).
+  - `WorldZoneLayout.CreatePrototypeDistrict()`: 원점 기준 400m 블록 2×2. 서킷 블록만 `COMPETITIVE` + `OfficialRace` + 니트로/가젯 금지, 나머지와 구역 밖은 `STREET_ACTION` 오픈월드. 배치는 `[Prototype — WORLD-CONTENT DEFERRED]`.
+  - `WorldZoneTracker`: 위치 → 현재 구역, 바뀔 때만 `ZoneTransition`(이전/다음 구역·프로파일, 다음 세션 플래그·기본 그립) 반환. 경계 히스테리시스 6m로 떨림 방지.
+- 검증함: 4구역 판정과 바인딩, 그립 표, 고속도로→서킷→고속도로 왕복 시 전환 정확히 2회(STREET_ACTION↔COMPETITIVE), 경계 ±2m 200회 떨림에도 전환 1회, 같은 프로파일 구역 간 이동은 스왑 불필요, 구역 밖은 STREET_ACTION 복귀.
+- 검증 못 함: 실제 씬 배치·심리스 주행·미니맵(U-04).
