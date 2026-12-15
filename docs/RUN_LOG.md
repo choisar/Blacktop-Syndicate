@@ -16,6 +16,7 @@
 | R06 | T3-5 | ✅ | `[R06]` | 146/146 (+8) | 악명 3단계 전술 + 스파이크 펑처·휠 탈락 |
 | R07 | T3-6 | ✅ | `[R07]` | 151/151 (+5) | 현금수송차·유조 견인 하이스트 상태기계 |
 | R08 | T3-9 | ✅ | `[R08]` | 158/158 (+7) | 루프백 서버 권한 하네스 (전송 계층 없음) |
+| R09 | T3-11 | ✅ (core) | `[R09]` | 159/159 (+1) | R01~R08 통합 테스트, task_phase3·HANDOFF 갱신 |
 
 ## 사용자 결정 대기
 
@@ -36,6 +37,7 @@
 - **U-06 (R06):** 차단벽·스파이크 스트립 프리팹 배치(`PoliceTacticsPlanner` 단계에 따라), `SpikeStripInstance.ResolveContacts` 호출, `UnityPhysxVehicleController` 타이어 마찰에 `GetWheelPunctureSeverity` 반영(현재 PhysX 측은 펑처를 모름), PIT 유닛에 `SelectPursuitLateralOffsetMeters` 적용, 휠 탈락 시각화 확인.
 - **U-07 (R07):** 현금수송차(호위 차량 포함)·유조 트레일러 스폰, 안전가옥 위치를 실제 맵에 배치(현재 (-300, -300) 가정), 매 FixedUpdate에 `HeistTickObservation` 구성(테더 연결은 `SpringJoint` 상태, 추격 이탈은 `PursuitEncounterRuntime` 결과)해서 `MultiStageHeistRuntime.Step` 호출, HUD에 현재 단계·유지 시간 표시, Play Mode 두 미션 완주.
 - **U-08 (R08):** 실제 전송 계층 선택 후(R12 메모 참고) 호스트+더미 클라이언트 2개로 V2V 충돌·다인 경찰 배분·PvP 가중을 Play Mode에서 확인. 서버 측 PhysX 충돌은 `ReportServerObservedCollision`으로 연결.
+- **Gate (R09):** 위 U-01~U-08 반영 후 `powershell -ExecutionPolicy Bypass -File scripts/run_eval.ps1 -Label phase3-core -Recompile -PlayModeSmoke -CaptureGameView` 실행 → Stage 1~3 PASS·`consoleErrors=0` 확인. 새 core 파일의 `.meta`는 무작위 GUID로 커밋했으므로 Unity가 재생성하지 않는지도 같이 확인.
 
 ## Task별 상세
 
@@ -123,3 +125,12 @@
   - 외부 서버 물리(헤드리스 Unity 등)용 `ReportServerObservedCollision` 진입점.
 - 검증함: 전송 지연·순서, 오래된/중복 입력 폐기, 비참가자 고의 방해 시 비참가자 계정만 가중(15×2=30), 참가자끼리 실제 물리 충돌(지연 6틱 입력)은 사실이 발생해도 위험도 0, 위조 주장 거부·사후 확인돼도 이중 부과 없음, 경찰 배분(악명 120/20 → 6대 분배, 비수배자 제외)이 4틱 지연 후 클라이언트에 도달, NPC 가해 사실은 미부과.
 - 검증 못 함: Unity Netcode/실제 2클라이언트 동기화·PhysX 비결정성(U-08). 전송 계층·토폴로지는 R12 메모로 결정 요청.
+
+### R09 — Phase 3 core 통합 + 문서 갱신 (`T3-11` core)
+- 상태: ✅ 완료 (core 범위) · 테스트 159/159 (신규 1: `tests/Phase3CoreIntegrationTests.cs`)
+- 변경:
+  - `VehicleDealerService`(로스터 차량을 기준가로 구매, 중복 ID·잔액 부족 거부) — 통합 루프와 R10 시뮬레이터에 필요해서 추가.
+  - 통합 테스트 1개가 R01~R08을 한 세션으로 엮음: 차량 구매 → 부품 구매·장착 → 고속도로→도심→항만 이동(그립 0.82) → 악명 55(2단계) 스파이크 펑처 → 하이스트 NPC 충돌 무부과 → 현금수송차 하이스트 → 경찰 추격 포기로만 악명 +25 → 완주 보상 → 가격대 배율 회복 → 크레딧 비교 보고서 → 세이브 왕복 → 서킷 진입 시 COMPETITIVE 전환·가젯 비허용(장착된 가젯 랙은 검차 전 탈거 대상).
+  - `docs/task_phase3.md`: 상단에 진행 현황 표, core 완료 태스크를 `[~]`(부분 완료)로 표시. `[x]`는 Unity 검증 후에.
+  - `docs/HANDOFF.md`: §3 Phase 3 core 무인 실행 요약 추가.
+- 검증 못 함: `scripts/run_eval.ps1 -Recompile -PlayModeSmoke -CaptureGameView` 3단계 게이트, 1280×720/1920×1080 스크린샷 (PC 필요).

@@ -65,3 +65,14 @@
   - **Unity 6 PhysX (`unity/`):** `UnityPhysxVehicleController` (`Rigidbody` + `BoxCollider` + 4륜 `Physics.RaycastNonAlloc` 서스펜션 + `OnCollisionEnter`), `SpringJoint` 기반 V2V/앵커 작살·윈치 테더(`VehicleGadgetController`), `Rigidbody` + `BoxCollider` 탈락 파츠 물리(`VehicleDamageVisualController` + `VehicleDebrisMarker`).
   - **순수 C# 코어 (`core/`, `"noEngineReferences": true`):** 모든 도메인 규칙(`Police`, `Insurance`, `Garage`, `Race`, `Heist`, `GameFlow`, `Diagnostics`, `Persistence`), `FactEventBus`, `PowertrainAndBrakeSolver`, `VehicleDamageModel`, 관측 텔레메트리(`PlayerObservableTelemetryBundle`), 헤드리스 `dotnet test` (**102/102 통과**).
 - **비교 방법:** `main` (`9f1af21`)은 순수 C# 6-DOF 기준선, `arch/unity-physx-hybrid`는 Unity PhysX 하이브리드 전환 브랜치로 분리되어 있어 Unity Play Mode에서 직접 주행·충돌·파츠 낙하·`SpringJoint` 체감을 비교할 수 있음.
+
+---
+
+## 3. Phase 3 core 무인 실행 (2026-12-15, 브랜치 `claude/project-thread-585f1t`, PR #3 — 미병합)
+
+- **명세 / 로그:** [`RUN_SPEC.md`](./RUN_SPEC.md) · [`RUN_LOG.md`](./RUN_LOG.md)
+- **헤드리스 `.NET` Release (`-warnaserror`) + xUnit:** **`159/159` PASS** (기준선 102 + 신규 57). Unity 스크립트는 수정하지 않음.
+- **새 core 모듈:** `Domain/Garage/VehicleRosterCatalog.cs`(+`VehicleDealerService`), `Domain/Garage/AftermarketPartsShop.cs`, `Diagnostics/DiagnosticsTierService.cs`, `World/WorldZones.cs`, `World/CivilianTrafficScheduler.cs`, `Domain/Police/PoliceTactics.cs`, `Domain/Heist/MultiStageHeistRuntime.cs`, `Network/ServerAuthorityDomainHost.cs`.
+- **기존 동작 변경 (리뷰 필요):** `PrototypeCollisionIntentEvaluator`가 가해자(source)가 NPC면 PvP로 분류하지 않음(INS-01). `VehicleSpec`에 구동방식 선택 인자(기본 RWD, 기존 경로 불변). `PlayerGarageState.PartInventory` + 세이브 키 `partInventory`(구 세이브 호환).
+- **다음 PC 세션:** RUN_LOG의 `U-01`~`U-08` Unity 연동 → `powershell -ExecutionPolicy Bypass -File scripts/run_eval.ps1 -Label phase3-core -Recompile -PlayModeSmoke -CaptureGameView`.
+

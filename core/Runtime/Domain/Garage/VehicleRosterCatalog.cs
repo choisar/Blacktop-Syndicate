@@ -164,4 +164,33 @@ namespace Blacktop.Core.Domain.Garage
             return 1.0;
         }
     }
+    public enum VehiclePurchaseResult
+    {
+        Ok,
+        UnknownModel,
+        InsufficientCredits,
+        DuplicateVehicleId
+    }
+
+    /// <summary>Buys a roster vehicle at its base value into the player's garage (T3-3/T3-4 economy loop).</summary>
+    public sealed class VehicleDealerService
+    {
+        public VehiclePurchaseResult TryPurchase(PlayerGarageState garage, string specId, string newVehicleId)
+        {
+            if (garage == null)
+                throw new ArgumentNullException(nameof(garage));
+
+            VehicleRosterEntry? entry = VehicleRosterCatalog.Find(specId);
+            if (entry == null)
+                return VehiclePurchaseResult.UnknownModel;
+            if (string.IsNullOrWhiteSpace(newVehicleId) || garage.FindVehicle(newVehicleId) != null)
+                return VehiclePurchaseResult.DuplicateVehicleId;
+            if (garage.Credits < entry.BaseValueCredits)
+                return VehiclePurchaseResult.InsufficientCredits;
+
+            garage.Credits -= entry.BaseValueCredits;
+            garage.Vehicles.Add(entry.CreateOwnedRecord(newVehicleId));
+            return VehiclePurchaseResult.Ok;
+        }
+    }
 }
