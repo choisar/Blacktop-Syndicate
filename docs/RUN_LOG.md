@@ -12,6 +12,7 @@
 | R02 | T3-4 | ✅ | `[R02]` | 121/121 (+9) | 부품 6종·상점·슬롯 교체·인벤토리 세이브 |
 | R03 | T3-10 | ✅ | `[R03]` | 126/126 (+5) | 진단 3계층 + 유료 AI 인터페이스 스텁 |
 | R04 | T3-1 | ✅ | `[R04]` | 132/132 (+6) | 4구역·노면 그립·프로파일 전환(히스테리시스) |
+| R05 | T3-2 | ✅ | `[R05]` | 138/138 (+6) | 시민 트래픽 풀 + NPC 가해 분류 수정 |
 
 ## 사용자 결정 대기
 
@@ -24,6 +25,7 @@
 - **U-02 (R02):** 개러지 상점/장착 UI(`PartsShopService` 호출), 장착 후 `PartEffectComposer.ComposeSpec/ComposeSetup` 결과를 `UnityPhysxVehicleController`·`VehicleSimulationBridge`에 다시 주입, 검차 화면에 `PartLoadoutSummary` 표시.
 - **U-03 (R03):** 개러지/결과 화면에 진단 3계층 메뉴 연결 (무료 NPC 진단, 크레딧 비교 보고서 구매, 유료 AI 버튼은 비활성 표시).
 - **U-04 (R04):** 4구역 씬/도로 타일 배치(현재 210m 원형 서킷은 서킷 블록 안), `WorldZoneTracker.Update` 결과로 `VehicleSimulation.SwitchPhysicsProfile` 호출, `UnitySurfaceGripTag`에 `SurfaceGripTable` 값 연결, 미니맵·웨이포인트, 기존 게임 모드 3종이 새 맵에서 동작하는지 Play Mode 확인.
+- **U-05 (R05):** `CivilianTrafficScheduler.Step` 이벤트로 경량 PhysX 시민 차량 6~10대 풀을 스폰/재배치(`ActorRole.CivilianNpc` 컨텍스트로 `VehicleCollisionFact` 발행), `AiVehicleDriverController`로 레인 추종, Play Mode에서 다수 충돌 후 보험위험도 0 표시 확인.
 
 ## Task별 상세
 
@@ -73,3 +75,11 @@
   - `WorldZoneTracker`: 위치 → 현재 구역, 바뀔 때만 `ZoneTransition`(이전/다음 구역·프로파일, 다음 세션 플래그·기본 그립) 반환. 경계 히스테리시스 6m로 떨림 방지.
 - 검증함: 4구역 판정과 바인딩, 그립 표, 고속도로→서킷→고속도로 왕복 시 전환 정확히 2회(STREET_ACTION↔COMPETITIVE), 경계 ±2m 200회 떨림에도 전환 1회, 같은 프로파일 구역 간 이동은 스왑 불필요, 구역 밖은 STREET_ACTION 복귀.
 - 검증 못 함: 실제 씬 배치·심리스 주행·미니맵(U-04).
+
+### R05 — 시민 NPC 트래픽 + 보험 불변식 (`T3-2` core)
+- 상태: ✅ 완료 · 테스트 138/138 (신규 6: `tests/CivilianTrafficTests.cs`)
+- 변경:
+  - `core/Runtime/World/CivilianTrafficScheduler.cs` 신규: `TrafficLane`(닫힌 폴리라인, 호 길이 → 위치/방향), `CivilianTrafficScheduler`(목표 대수 풀, 레인 따라 전진, 플레이어에서 260m 넘게 멀어지면 90~220m 링 안 레인 위치로 재활용, 시드 xorshift라 .NET/Unity 동일 결과). 이벤트(`Spawned`/`Recycled`)만 내보내고 실제 차량 풀은 Unity가 소유.
+  - **동작 변경 1건 (리뷰 필요):** `PrototypeCollisionIntentEvaluator`가 이제 **가해자(source)** 가 시민/경찰이면 `CivilianNpcTraffic`, 하이스트 NPC면 `HeistNpcAction`으로 분류. 이전에는 시민 NPC가 플레이어를 향해 빠르게 들이받으면 대상 역할만 보고 `DeliberatePvpHarm`으로 분류될 수 있었음. INS-01("시민·하이스트 NPC 행동은 보험위험도를 직접 올리지 않음")에 맞춘 수정이며 임계값(ABUSE-DETECTION)은 건드리지 않음.
+- 검증함: 풀 1회 채움·대수 유지·ID 고유, 같은 시드 결정론, 맵 횡단 시 재활용 발생·모든 차량이 항상 260m 안, 레인 위 위치·속도 범위, 플레이어가 시민 NPC를 고의로 25회 들이받아도 위험도 0·무사고 거리 초기화, NPC 가해 3종 분류, 플레이어 간 고의 PvP는 그대로 `DeliberatePvpHarm`.
+- 검증 못 함: PhysX 시민 차량 스폰·주행, Play Mode `consoleErrors=0`(U-05).

@@ -54,6 +54,14 @@ namespace Blacktop.Core.Domain.Insurance
             if (targetRole == ActorRole.HeistTargetNpc || targetRole == ActorRole.HeistEscortNpc)
                 return CollisionIntentClassification.HeistNpcAction;
 
+            // T3-2 (INS-01): an AI-driven source (civilian traffic, police, heist NPC) has no player intent,
+            // so an NPC ramming a player is never scored as deliberate PvP harm.
+            if (sourceRole == ActorRole.HeistTargetNpc || sourceRole == ActorRole.HeistEscortNpc)
+                return CollisionIntentClassification.HeistNpcAction;
+
+            if (sourceRole == ActorRole.CivilianNpc || sourceRole == ActorRole.PoliceUnit)
+                return CollisionIntentClassification.CivilianNpcTraffic;
+
             if (targetRole == ActorRole.CivilianNpc || targetRole == ActorRole.PoliceUnit)
                 return CollisionIntentClassification.CivilianNpcTraffic;
 
