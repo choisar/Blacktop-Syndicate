@@ -108,6 +108,7 @@ namespace Blacktop.Unity.Runtime
         public const float InnerWallRadiusMeters = 191.5f;
         public const float JumpRampAngleDeg = 150f;
 
+        private const int DefaultLayer = 0;
         private const int IgnoreRaycastLayer = 2;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -147,6 +148,9 @@ namespace Blacktop.Unity.Runtime
             if (_built)
                 return;
             _built = true;
+
+            // 100 Hz fixed timestep for Unity PhysX vehicle stepping
+            Time.fixedDeltaTime = 0.01f;
 
             EnsureLighting();
             BuildProvingGroundTrack();
@@ -338,9 +342,10 @@ namespace Blacktop.Unity.Runtime
             Material rimMat = CreateColoredMaterial("WheelRimMat", new Color(0.82f, 0.84f, 0.88f));
             Material brakeLightMat = CreateColoredMaterial("BrakeLightMat", new Color(0.35f, 0.04f, 0.04f));
 
-            // Chassis visual root (placed on IgnoreRaycast layer with no colliders so suspension rays never self-intersect)
+            // Chassis root on Default layer (0) so UnityPhysxVehicleController's BoxCollider collides with track walls and AI vehicles,
+            // while decorative child meshes and wheels remain on IgnoreRaycastLayer (2).
             GameObject chassisRoot = new GameObject("ChassisVisual");
-            chassisRoot.layer = IgnoreRaycastLayer;
+            chassisRoot.layer = DefaultLayer;
             chassisRoot.transform.SetParent(vehicleControllerObj.transform, false);
 
             MeshFilter lowerBodyMf = CreateSubdividedBox("LowerBody", chassisRoot.transform, new Vector3(0f, 0.08f, 0f), new Vector3(1.82f, 0.56f, 4.44f), 4, 3, 8, bodyMat);

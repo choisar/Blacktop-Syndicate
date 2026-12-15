@@ -10,20 +10,26 @@ using UnityEngine;
 namespace Blacktop.Unity.Runtime
 {
     /// <summary>
+    /// Marker component attached to PhysX-simulated detached vehicle debris clones.
+    /// </summary>
+    public sealed class VehicleDebrisMarker : MonoBehaviour {}
+
+    /// <summary>
     /// Presentation-only vehicle damage visualizer:
     /// - RVP-style radial mesh crumpling around local impact coordinates (clamped to prevent inversion).
-    /// - Visual part &amp; wheel detachment spawning lightweight non-colliding bouncing debris clones.
+    /// - Visual part &amp; wheel detachment spawning real PhysX Rigidbody/BoxCollider debris clones on Default layer.
     /// - Pooled billboard quad hood smoke and wreck fire emitter (zero Unity particle emitter objects).
     /// </summary>
     public sealed class VehicleDamageVisualController : MonoBehaviour
     {
+        private const int DefaultLayer = 0;
         private const int IgnoreRaycastLayer = 2;
         private const string SubdividedBoxMeshName = "SubdividedBox";
         private const float ImpactCrumpleRadiusMeters = 1.35f;
         private const float MaxVertexDisplacementMeters = 0.34f;
-        private const float DebrisFloorY = 0.15f;
-        private const float DebrisLifetimeSeconds = 8.0f;
-        private const float DebrisGravityMps2 = 9.81f;
+        private const float DebrisLifetimeSeconds = 12.0f;
+        private const float WheelDebrisMassKg = 22f;
+        private const float BodyPartDebrisMassKg = 12f;
         private const int SmokePoolCapacity = 64;
 
         private sealed class DeformableMeshEntry
@@ -39,9 +45,6 @@ namespace Blacktop.Unity.Runtime
         private sealed class DebrisEntry
         {
             public GameObject Object;
-            public Vector3 Position;
-            public Vector3 Velocity;
-            public Vector3 AngularVelocityDeg;
             public float Age;
         }
 
@@ -455,13 +458,13 @@ namespace Blacktop.Unity.Runtime
                 if (partObj == null)
                     continue;
 
-                SpawnDebrisClone(partObj, kind, vehicleVelocity, chassisRotation);
+                SpawnPartDebris(partObj, kind, vehicleVelocity, chassisRotation);
                 partObj.SetActive(false);
                 DetachedVisualPartCount++;
             }
         }
 
-        private void SpawnDebrisClone(
+        private void SpawnPartDebris(
             GameObject sourcePart,
             DetachablePartKind kind,
             Vector3 vehicleVelocity,
@@ -471,8 +474,38 @@ namespace Blacktop.Unity.Runtime
             GameObject clone = Instantiate(sourcePart, srcTf.position, srcTf.rotation);
             clone.name = sourcePart.name + "_Debris";
             clone.transform.localScale = srcTf.lossyScale;
-            SetLayerAndStripInteractiveComponents(clone);
+            PrepareDebrisHierarchyAndStripComponents(clone);
             clone.SetActive(true);
+
+            BoxCollider debrisCollider = clone.GetComponent<BoxCollider>();
+            if (debrisCollider == null)
+                debrisCollider = clone.AddComponent<BoxCollider>();
+            ConfigureDebrisBoxCollider(clone, debrisCollider);
+
+            bool isWheel =
+                kind == DetachablePartKind.WheelFL ||
+                kind == DetachablePartKind.WheelFR ||
+                kind == DetachablePartKind.WheelRL ||
+                kind == DetachablePartKind.WheelRR;
+
+            Rigidbody debrisRb = clone.GetComponent<Rigidbody>();
+            if (debrisRb == null)
+                debrisRb = clone.AddComponent<Rigidbody>();
+            debrisRb.mass = isWheel ? WheelDebrisMassKg : BodyPartDebrisMassKg;
+            debrisRb.linearDamping = 0.05f;
+            debrisRb.angularDamping = 0.15f;
+            debrisRb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+            debrisRb.interpolation = RigidbodyInterpolation.Interpolate;
+
+            if (clone.GetComponent<VehicleDebrisMarker>() == null)
+                clone.AddComponent<VehicleDebrisMarker>();
+
+            IgnoreParentVehicleCollisions(debrisCollider);
+
+            Rigidbody parentRb = _chassisRoot != null
+                ? _chassisRoot.GetComponentInParent<Rigidbody>()
+                : GetComponent<Rigidbody>();
+            Vector3 parentVelocity = parentRb != null ? parentRb.linearVelocity : vehicleVelocity;
 
             Vector3 localOutward = GetLocalOutwardDirection(kind);
             Vector3 worldOutward = chassisRotation * localOutward;
@@ -481,22 +514,18 @@ namespace Blacktop.Unity.Runtime
                 UnityEngine.Random.Range(0.4f, 1.8f),
                 UnityEngine.Random.Range(-1.1f, 1.1f));
 
-            Vector3 launchVelocity =
-                vehicleVelocity * 0.72f +
+            Vector3 ejectVel =
                 worldOutward * UnityEngine.Random.Range(2.8f, 5.4f) +
                 Vector3.up * UnityEngine.Random.Range(2.8f, 5.2f) +
                 jitter;
+            Vector3 randomSpin = UnityEngine.Random.onUnitSphere * UnityEngine.Random.Range(3.5f, 9.5f);
 
-            Vector3 initialPos = srcTf.position;
-            if (initialPos.y < DebrisFloorY)
-                initialPos.y = DebrisFloorY;
+            debrisRb.linearVelocity = parentVelocity + ejectVel;
+            debrisRb.angularVelocity = randomSpin;
 
             _activeDebris.Add(new DebrisEntry
             {
                 Object = clone,
-                Position = initialPos,
-                Velocity = launchVelocity,
-                AngularVelocityDeg = UnityEngine.Random.onUnitSphere * UnityEngine.Random.Range(190f, 520f),
                 Age = 0f
             });
         }
@@ -517,26 +546,7 @@ namespace Blacktop.Unity.Runtime
                 {
                     SafeDestroy(d.Object);
                     _activeDebris.RemoveAt(i);
-                    continue;
                 }
-
-                d.Velocity.y -= DebrisGravityMps2 * dt;
-                d.Position += d.Velocity * dt;
-
-                if (d.Position.y < DebrisFloorY)
-                {
-                    d.Position.y = DebrisFloorY;
-                    if (d.Velocity.y < 0f)
-                    {
-                        d.Velocity.y = -d.Velocity.y * 0.42f;
-                        d.Velocity.x *= 0.78f;
-                        d.Velocity.z *= 0.78f;
-                        d.AngularVelocityDeg *= 0.72f;
-                    }
-                }
-
-                d.Object.transform.position = d.Position;
-                d.Object.transform.Rotate(d.AngularVelocityDeg * dt, Space.World);
             }
         }
 
@@ -885,11 +895,128 @@ namespace Blacktop.Unity.Runtime
             }
         }
 
-        private static void SetLayerAndStripInteractiveComponents(GameObject root)
+        private void IgnoreParentVehicleCollisions(Collider debrisCollider)
+        {
+            if (debrisCollider == null)
+                return;
+
+            if (_chassisRoot != null)
+            {
+                IgnoreColliders(_chassisRoot.GetComponentsInChildren<Collider>(true), debrisCollider);
+                Rigidbody parentRb = _chassisRoot.GetComponentInParent<Rigidbody>();
+                if (parentRb != null && parentRb.transform != _chassisRoot)
+                    IgnoreColliders(parentRb.GetComponentsInChildren<Collider>(true), debrisCollider);
+            }
+
+            IgnoreColliders(GetComponents<Collider>(), debrisCollider);
+        }
+
+        private static void IgnoreColliders(Collider[] candidates, Collider debrisCollider)
+        {
+            if (candidates == null)
+                return;
+
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                Collider col = candidates[i];
+                if (col != null && col != debrisCollider && col.enabled && col.gameObject.activeInHierarchy)
+                    Physics.IgnoreCollision(debrisCollider, col, true);
+            }
+        }
+
+        private static void ConfigureDebrisBoxCollider(GameObject clone, BoxCollider boxCollider)
+        {
+            Transform rootTf = clone.transform;
+            MeshFilter[] meshFilters = clone.GetComponentsInChildren<MeshFilter>(true);
+            bool hasBounds = false;
+            Bounds localBounds = default;
+
+            for (int i = 0; i < meshFilters.Length; i++)
+            {
+                MeshFilter mf = meshFilters[i];
+                if (mf == null || mf.sharedMesh == null)
+                    continue;
+
+                EncapsulateLocalBounds(rootTf, mf.transform, mf.sharedMesh.bounds, ref hasBounds, ref localBounds);
+            }
+
+            if (!hasBounds)
+            {
+                Renderer[] renderers = clone.GetComponentsInChildren<Renderer>(true);
+                for (int i = 0; i < renderers.Length; i++)
+                {
+                    Renderer r = renderers[i];
+                    if (r == null)
+                        continue;
+
+                    EncapsulateLocalBounds(rootTf, r.transform, r.localBounds, ref hasBounds, ref localBounds);
+                }
+            }
+
+            if (!hasBounds)
+            {
+                boxCollider.center = Vector3.zero;
+                boxCollider.size = new Vector3(0.4f, 0.3f, 0.4f);
+                return;
+            }
+
+            Vector3 lossy = rootTf.lossyScale;
+            Vector3 minLocalSize = new Vector3(
+                0.04f / Mathf.Max(Mathf.Abs(lossy.x), 0.001f),
+                0.04f / Mathf.Max(Mathf.Abs(lossy.y), 0.001f),
+                0.04f / Mathf.Max(Mathf.Abs(lossy.z), 0.001f));
+
+            Vector3 size = localBounds.size;
+            size.x = Mathf.Max(size.x, minLocalSize.x);
+            size.y = Mathf.Max(size.y, minLocalSize.y);
+            size.z = Mathf.Max(size.z, minLocalSize.z);
+
+            boxCollider.center = localBounds.center;
+            boxCollider.size = size;
+        }
+
+        private static void EncapsulateLocalBounds(
+            Transform rootTf,
+            Transform sourceTf,
+            Bounds sourceLocalBounds,
+            ref bool hasBounds,
+            ref Bounds targetLocalBounds)
+        {
+            Vector3 c = sourceLocalBounds.center;
+            Vector3 e = sourceLocalBounds.extents;
+
+            for (int sx = -1; sx <= 1; sx += 2)
+            {
+                for (int sy = -1; sy <= 1; sy += 2)
+                {
+                    for (int sz = -1; sz <= 1; sz += 2)
+                    {
+                        Vector3 cornerSource = c + new Vector3(e.x * sx, e.y * sy, e.z * sz);
+                        Vector3 cornerWorld = sourceTf.TransformPoint(cornerSource);
+                        Vector3 cornerLocal = rootTf.InverseTransformPoint(cornerWorld);
+                        if (!hasBounds)
+                        {
+                            targetLocalBounds = new Bounds(cornerLocal, Vector3.zero);
+                            hasBounds = true;
+                        }
+                        else
+                        {
+                            targetLocalBounds.Encapsulate(cornerLocal);
+                        }
+                    }
+                }
+            }
+        }
+
+        private static void PrepareDebrisHierarchyAndStripComponents(GameObject root)
         {
             Transform[] transforms = root.GetComponentsInChildren<Transform>(true);
             for (int i = 0; i < transforms.Length; i++)
-                transforms[i].gameObject.layer = IgnoreRaycastLayer;
+                transforms[i].gameObject.layer = DefaultLayer;
+
+            Joint[] joints = root.GetComponentsInChildren<Joint>(true);
+            for (int i = 0; i < joints.Length; i++)
+                SafeDestroy(joints[i]);
 
             Collider[] colliders = root.GetComponentsInChildren<Collider>(true);
             for (int i = 0; i < colliders.Length; i++)

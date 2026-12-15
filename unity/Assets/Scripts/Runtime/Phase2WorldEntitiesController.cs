@@ -18,16 +18,19 @@ namespace Blacktop.Unity.Runtime
     /// Phase 2 Unity runtime host for live AI vehicles:
     /// - Police pursuit cruisers (up to 6) driven by AiVehicleDriverController + PursuitEncounterRuntime (POLICE-01/02).
     /// - Vehicle-action heist Armored Convoy Van + Escort SUV driven around the 210 m ring + HeistMissionRuntime (HEIST-01).
-    /// - Steps AI VehicleSimulation instances at 1/120 s, resolves V2V collisions via VehicleSimulationWorld,
-    ///   and publishes unidirectional VehicleCollisionFact payloads onto Phase2DomainSessionController.FactBus (ARCH-01).
-    /// Zero colliders on AI visuals (IgnoreRaycastLayer = 2), zero ParticleSystem usage.
+    /// - Spawns AI vehicles with UnityPhysxVehicleController (Rigidbody + BoxCollider on DefaultLayer = 0),
+    ///   drives inputs at 100 Hz in FixedUpdate(), and publishes immutable VehicleCollisionFact payloads
+    ///   from OnPhysxCollision onto Phase2DomainSessionController.FactBus (ARCH-01).
+    /// Zero colliders on decorative AI child visuals/wheels (IgnoreRaycastLayer = 2), zero ParticleSystem usage.
     /// </summary>
     public sealed class Phase2WorldEntitiesController : MonoBehaviour
     {
+        private const int DefaultLayer = 0;
         private const int IgnoreRaycastLayer = 2;
         private const int MaxPoliceUnits = 6;
         private const int MaxRaceRivals = 6;
-        private const double FixedStepSeconds = VehicleSimulation.DefaultFixedDeltaTime;
+        private const double CollisionFactCooldownSeconds = 0.35;
+        private const double CollisionFactMinImpulseNewtonSec = 800.0;
         private const string FallbackPlayerVehicleId = "veh_player";
 
         [Header("References")]
@@ -40,7 +43,7 @@ namespace Blacktop.Unity.Runtime
             public string Label;
             public ActorRole Role;
             public VehicleSimulation Simulation;
-            public WorldVehicleEntry WorldEntry;
+            public UnityPhysxVehicleController PhysxVehicle;
             public GameObject RootObject;
             public Transform ChassisRoot;
             public Transform WheelFL;
@@ -49,8 +52,6 @@ namespace Blacktop.Unity.Runtime
             public Transform WheelRR;
             public VehicleDamageVisualController DamageVisuals;
             public List<Mesh> CreatedMeshes;
-            public VehicleVisualSnapshot PrevSnapshot;
-            public VehicleVisualSnapshot CurrSnapshot;
             public double EmpRemainingSeconds;
             public double LateralOffsetMeters;
             public double TargetSpeedKph;
@@ -66,7 +67,6 @@ namespace Blacktop.Unity.Runtime
 
         private readonly PursuitEncounterRuntime _pursuitRuntime = new PursuitEncounterRuntime();
         private readonly HeistMissionRuntime _heistRuntime = new HeistMissionRuntime();
-        private readonly VehicleSimulationWorld _simWorld = new VehicleSimulationWorld();
 
         private readonly List<AiEntity> _policeEntities = new List<AiEntity>(MaxPoliceUnits);
         private readonly List<VehicleSimulation> _policeSimulations = new List<VehicleSimulation>(MaxPoliceUnits);
@@ -74,6 +74,7 @@ namespace Blacktop.Unity.Runtime
         private readonly List<VehicleSimulation> _raceSimulations = new List<VehicleSimulation>(MaxRaceRivals);
         private readonly List<CheckpointGate> _checkpointGates = new List<CheckpointGate>(16);
         private readonly List<Material> _createdMaterials = new List<Material>();
+        private readonly Dictionary<string, double> _pairCooldownEndTime = new Dictionary<string, double>(StringComparer.Ordinal);
 
         private readonly FactEventBus _fallbackFactBus = new FactEventBus();
         private readonly StreetNotorietyState _fallbackNotoriety = new StreetNotorietyState(Phase2DomainSessionController.PlayerDriverId);
@@ -118,9 +119,10 @@ namespace Blacktop.Unity.Runtime
         private Material _gateStartActiveMat;
         private Material _objectiveBeaconMat;
 
-        private string _registeredPlayerWorldId;
+        private UnityPhysxVehicleController _subscribedPlayerPhysx;
         private bool _subscribed;
         private int _spawnSeq;
+        private long _nextCollisionFactId;
         private bool _convoyReachedCruiseSpeed;
         private int _highlightedGateIndex = -1;
         private bool _countdownHold;
@@ -171,6 +173,7 @@ namespace Blacktop.Unity.Runtime
             _convoyReachedCruiseSpeed = false;
             ClearRaceOpponents();
             ClearCheckpointGates();
+            _pairCooldownEndTime.Clear();
 
             if (_objectiveBeaconRoot != null)
             {
@@ -187,9 +190,24 @@ namespace Blacktop.Unity.Runtime
             _createdMaterials.Clear();
         }
 
+        private void FixedUpdate()
+        {
+            EnsurePlayerPhysxSubscribed();
+            if (bridge == null || bridge.Simulation == null)
+                return;
+
+            SyncPlayerPhysxMetadata();
+
+            if (_policeEntities.Count == 0 && _convoyEntity == null && _escortEntity == null && _raceEntities.Count == 0)
+                return;
+
+            double fixedDt = Time.fixedDeltaTime > 0f ? Time.fixedDeltaTime : VehicleSimulation.DefaultFixedDeltaTime;
+            StepAiFixedTick(bridge.Simulation, fixedDt);
+        }
+
         private void Update()
         {
-            if (!_subscribed)
+            if (!_subscribed || _subscribedPlayerPhysx == null)
                 EnsureInitialized();
 
             if (_materialsBuilt && _policeEntities.Count > 0)
@@ -221,7 +239,6 @@ namespace Blacktop.Unity.Runtime
 
         private void LateUpdate()
         {
-            ApplyAllEntityVisualPoses();
             UpdateObjectiveStateAndBeacon();
         }
 
@@ -270,7 +287,19 @@ namespace Blacktop.Unity.Runtime
                     out Transform wRr,
                     out VehicleDamageVisualController dmgCtrl,
                     out List<Mesh> createdMeshes);
-                WorldVehicleEntry entry = _simWorld.AddVehicle(unitId, sim, actorCtx, frontalDamageAttenuation: 0.75);
+
+                UnityPhysxVehicleController aiPhysx = AttachAndInitializeAiPhysx(
+                    chassis,
+                    sim,
+                    wFl,
+                    wFr,
+                    wRl,
+                    wRr,
+                    unitId,
+                    actorCtx,
+                    frontalDamageAttenuation: 0.75,
+                    spawnPos,
+                    spawnRot);
 
                 AiEntity entity = new AiEntity
                 {
@@ -278,7 +307,7 @@ namespace Blacktop.Unity.Runtime
                     Label = label,
                     Role = ActorRole.PoliceUnit,
                     Simulation = sim,
-                    WorldEntry = entry,
+                    PhysxVehicle = aiPhysx,
                     RootObject = root,
                     ChassisRoot = chassis,
                     WheelFL = wFl,
@@ -287,14 +316,11 @@ namespace Blacktop.Unity.Runtime
                     WheelRR = wRr,
                     DamageVisuals = dmgCtrl,
                     CreatedMeshes = createdMeshes,
-                    PrevSnapshot = sim.CurrentVisualSnapshot,
-                    CurrSnapshot = sim.CurrentVisualSnapshot,
                     EmpRemainingSeconds = 0.0,
                     LateralOffsetMeters = lateralOffsets[i],
                     TargetSpeedKph = 192.0
                 };
 
-                ApplyEntityVisualPose(entity);
                 _policeEntities.Add(entity);
                 _policeSimulations.Add(sim);
             }
@@ -348,7 +374,19 @@ namespace Blacktop.Unity.Runtime
                 out Transform cRr,
                 out VehicleDamageVisualController cDmgCtrl,
                 out List<Mesh> cMeshes);
-            WorldVehicleEntry convoyEntry = _simWorld.AddVehicle(convoyId, convoySim, convoyCtx, frontalDamageAttenuation: 0.70);
+
+            UnityPhysxVehicleController convoyPhysx = AttachAndInitializeAiPhysx(
+                cChassis,
+                convoySim,
+                cFl,
+                cFr,
+                cRl,
+                cRr,
+                convoyId,
+                convoyCtx,
+                frontalDamageAttenuation: 0.70,
+                convoyPos,
+                convoyRot);
 
             _convoyEntity = new AiEntity
             {
@@ -356,7 +394,7 @@ namespace Blacktop.Unity.Runtime
                 Label = "Armored Convoy",
                 Role = ActorRole.HeistTargetNpc,
                 Simulation = convoySim,
-                WorldEntry = convoyEntry,
+                PhysxVehicle = convoyPhysx,
                 RootObject = convoyRoot,
                 ChassisRoot = cChassis,
                 WheelFL = cFl,
@@ -365,13 +403,10 @@ namespace Blacktop.Unity.Runtime
                 WheelRR = cRr,
                 DamageVisuals = cDmgCtrl,
                 CreatedMeshes = cMeshes,
-                PrevSnapshot = convoySim.CurrentVisualSnapshot,
-                CurrSnapshot = convoySim.CurrentVisualSnapshot,
                 EmpRemainingSeconds = 0.0,
                 LateralOffsetMeters = 0.0,
                 TargetSpeedKph = 86.0
             };
-            ApplyEntityVisualPose(_convoyEntity);
 
             // Spawn Heist Escort SUV shadowing slightly behind/inside the armored van
             float escortThetaDeg = AvoidJumpRampAngle(convoyThetaDeg - 3.5f);
@@ -399,7 +434,19 @@ namespace Blacktop.Unity.Runtime
                 out Transform eRr,
                 out VehicleDamageVisualController eDmgCtrl,
                 out List<Mesh> eMeshes);
-            WorldVehicleEntry escortEntry = _simWorld.AddVehicle(escortId, escortSim, escortCtx, frontalDamageAttenuation: 0.80);
+
+            UnityPhysxVehicleController escortPhysx = AttachAndInitializeAiPhysx(
+                eChassis,
+                escortSim,
+                eFl,
+                eFr,
+                eRl,
+                eRr,
+                escortId,
+                escortCtx,
+                frontalDamageAttenuation: 0.80,
+                escortPos,
+                escortRot);
 
             _escortEntity = new AiEntity
             {
@@ -407,7 +454,7 @@ namespace Blacktop.Unity.Runtime
                 Label = "Convoy Escort",
                 Role = ActorRole.HeistEscortNpc,
                 Simulation = escortSim,
-                WorldEntry = escortEntry,
+                PhysxVehicle = escortPhysx,
                 RootObject = escortRoot,
                 ChassisRoot = eChassis,
                 WheelFL = eFl,
@@ -416,13 +463,10 @@ namespace Blacktop.Unity.Runtime
                 WheelRR = eRr,
                 DamageVisuals = eDmgCtrl,
                 CreatedMeshes = eMeshes,
-                PrevSnapshot = escortSim.CurrentVisualSnapshot,
-                CurrSnapshot = escortSim.CurrentVisualSnapshot,
                 EmpRemainingSeconds = 0.0,
                 LateralOffsetMeters = 0.0,
                 TargetSpeedKph = 88.0
             };
-            ApplyEntityVisualPose(_escortEntity);
 
             _heistRuntime.StartMission();
 
@@ -504,7 +548,18 @@ namespace Blacktop.Unity.Runtime
                     out VehicleDamageVisualController dmgCtrl,
                     out List<Mesh> createdMeshes);
 
-                WorldVehicleEntry entry = _simWorld.AddVehicle(rivalId, sim, actorCtx, frontalDamageAttenuation: 0.90);
+                UnityPhysxVehicleController rivalPhysx = AttachAndInitializeAiPhysx(
+                    chassis,
+                    sim,
+                    wFl,
+                    wFr,
+                    wRl,
+                    wRr,
+                    rivalId,
+                    actorCtx,
+                    frontalDamageAttenuation: 0.90,
+                    spawnPos,
+                    spawnRot);
 
                 AiEntity entity = new AiEntity
                 {
@@ -512,7 +567,7 @@ namespace Blacktop.Unity.Runtime
                     Label = label,
                     Role = ActorRole.RaceParticipant,
                     Simulation = sim,
-                    WorldEntry = entry,
+                    PhysxVehicle = rivalPhysx,
                     RootObject = root,
                     ChassisRoot = chassis,
                     WheelFL = wFl,
@@ -521,14 +576,11 @@ namespace Blacktop.Unity.Runtime
                     WheelRR = wRr,
                     DamageVisuals = dmgCtrl,
                     CreatedMeshes = createdMeshes,
-                    PrevSnapshot = sim.CurrentVisualSnapshot,
-                    CurrSnapshot = sim.CurrentVisualSnapshot,
                     EmpRemainingSeconds = 0.0,
                     LateralOffsetMeters = lateralOffsets[i],
                     TargetSpeedKph = targetSpeedsKph[i]
                 };
 
-                ApplyEntityVisualPose(entity);
                 _raceEntities.Add(entity);
                 _raceSimulations.Add(sim);
             }
@@ -643,6 +695,30 @@ namespace Blacktop.Unity.Runtime
                 _raceEntities[i].DamageVisuals?.ResetDamageVisuals();
         }
 
+        public bool TryFindNearestAiRigidbody(
+            Vector3 fromWorldPos,
+            Vector3 forwardWorld,
+            float maxRangeMeters,
+            out Rigidbody targetBody,
+            out VehicleSimulation targetSim,
+            out Transform targetTransform,
+            out string targetLabel)
+        {
+            targetBody = null;
+            targetSim = null;
+            targetTransform = null;
+            targetLabel = string.Empty;
+
+            if (!TryFindNearestAiEntity(fromWorldPos, forwardWorld, maxRangeMeters, requireRigidbody: true, out AiEntity chosen))
+                return false;
+
+            targetBody = ResolveEntityRigidbody(chosen);
+            targetSim = chosen.Simulation;
+            targetTransform = chosen.ChassisRoot;
+            targetLabel = chosen.Label;
+            return targetBody != null;
+        }
+
         public bool TryFindNearestAiVehicle(
             Vector3 fromWorldPos,
             Vector3 forwardWorld,
@@ -655,6 +731,23 @@ namespace Blacktop.Unity.Runtime
             targetTransform = null;
             targetLabel = string.Empty;
 
+            if (!TryFindNearestAiEntity(fromWorldPos, forwardWorld, maxRangeMeters, requireRigidbody: false, out AiEntity chosen))
+                return false;
+
+            targetSim = chosen.Simulation;
+            targetTransform = chosen.ChassisRoot;
+            targetLabel = chosen.Label;
+            return true;
+        }
+
+        private bool TryFindNearestAiEntity(
+            Vector3 fromWorldPos,
+            Vector3 forwardWorld,
+            float maxRangeMeters,
+            bool requireRigidbody,
+            out AiEntity chosen)
+        {
+            chosen = null;
             if (maxRangeMeters <= 0f)
                 return false;
 
@@ -669,27 +762,21 @@ namespace Blacktop.Unity.Runtime
             AiEntity bestAny = null;
             float bestAnyDist = float.PositiveInfinity;
 
-            EvaluateCandidate(_convoyEntity, fromWorldPos, flatForward, maxRangeMeters, ref bestForward, ref bestForwardDist, ref bestAny, ref bestAnyDist);
-            EvaluateCandidate(_escortEntity, fromWorldPos, flatForward, maxRangeMeters, ref bestForward, ref bestForwardDist, ref bestAny, ref bestAnyDist);
+            EvaluateCandidate(_convoyEntity, fromWorldPos, flatForward, maxRangeMeters, requireRigidbody, ref bestForward, ref bestForwardDist, ref bestAny, ref bestAnyDist);
+            EvaluateCandidate(_escortEntity, fromWorldPos, flatForward, maxRangeMeters, requireRigidbody, ref bestForward, ref bestForwardDist, ref bestAny, ref bestAnyDist);
 
             for (int i = 0; i < _policeEntities.Count; i++)
             {
-                EvaluateCandidate(_policeEntities[i], fromWorldPos, flatForward, maxRangeMeters, ref bestForward, ref bestForwardDist, ref bestAny, ref bestAnyDist);
+                EvaluateCandidate(_policeEntities[i], fromWorldPos, flatForward, maxRangeMeters, requireRigidbody, ref bestForward, ref bestForwardDist, ref bestAny, ref bestAnyDist);
             }
 
             for (int i = 0; i < _raceEntities.Count; i++)
             {
-                EvaluateCandidate(_raceEntities[i], fromWorldPos, flatForward, maxRangeMeters, ref bestForward, ref bestForwardDist, ref bestAny, ref bestAnyDist);
+                EvaluateCandidate(_raceEntities[i], fromWorldPos, flatForward, maxRangeMeters, requireRigidbody, ref bestForward, ref bestForwardDist, ref bestAny, ref bestAnyDist);
             }
 
-            AiEntity chosen = bestForward ?? bestAny;
-            if (chosen == null || chosen.Simulation == null || chosen.ChassisRoot == null)
-                return false;
-
-            targetSim = chosen.Simulation;
-            targetTransform = chosen.ChassisRoot;
-            targetLabel = chosen.Label;
-            return true;
+            chosen = bestForward ?? bestAny;
+            return chosen != null && chosen.Simulation != null && chosen.ChassisRoot != null;
         }
 
         public int ApplyEmpPulseAt(Vector3 originWorld, float radiusMeters, double durationSeconds)
@@ -725,7 +812,9 @@ namespace Blacktop.Unity.Runtime
             if (entity == null || entity.Simulation == null)
                 return false;
 
-            Vector3 pos = entity.Simulation.CurrentState.Position.ToUnity();
+            Vector3 pos = entity.ChassisRoot != null
+                ? entity.ChassisRoot.position
+                : entity.Simulation.CurrentState.Position.ToUnity();
             if ((pos - originWorld).sqrMagnitude > radiusSq)
                 return false;
 
@@ -733,11 +822,21 @@ namespace Blacktop.Unity.Runtime
             return true;
         }
 
+        private static Rigidbody ResolveEntityRigidbody(AiEntity entity)
+        {
+            if (entity == null)
+                return null;
+            if (entity.PhysxVehicle != null && entity.PhysxVehicle.Body != null)
+                return entity.PhysxVehicle.Body;
+            return entity.ChassisRoot != null ? entity.ChassisRoot.GetComponent<Rigidbody>() : null;
+        }
+
         private static void EvaluateCandidate(
             AiEntity candidate,
             Vector3 fromWorldPos,
             Vector3 flatForward,
             float maxRangeMeters,
+            bool requireRigidbody,
             ref AiEntity bestForward,
             ref float bestForwardDist,
             ref AiEntity bestAny,
@@ -745,8 +844,10 @@ namespace Blacktop.Unity.Runtime
         {
             if (candidate == null || candidate.Simulation == null || candidate.ChassisRoot == null)
                 return;
+            if (requireRigidbody && ResolveEntityRigidbody(candidate) == null)
+                return;
 
-            Vector3 pos = candidate.Simulation.CurrentState.Position.ToUnity();
+            Vector3 pos = candidate.ChassisRoot.position;
             Vector3 delta = pos - fromWorldPos;
             float dist = delta.magnitude;
             if (dist > maxRangeMeters)
@@ -769,16 +870,43 @@ namespace Blacktop.Unity.Runtime
             }
         }
 
-        private void HandleSimulationStepped(VehicleSimulation playerSim, VehicleInputFrame playerInput)
+        private UnityPhysxVehicleController AttachAndInitializeAiPhysx(
+            Transform chassisRoot,
+            VehicleSimulation sim,
+            Transform wFl,
+            Transform wFr,
+            Transform wRl,
+            Transform wRr,
+            string entityId,
+            ActorContext actorCtx,
+            double frontalDamageAttenuation,
+            Vector3 spawnPos,
+            Quaternion spawnRot)
         {
-            if (playerSim == null)
-                return;
+            chassisRoot.SetPositionAndRotation(spawnPos, spawnRot);
+            ApplyInitialWheelPoses(sim.CurrentVisualSnapshot, wFl, wFr, wRl, wRr);
 
-            SyncPlayerEntry(playerSim, in playerInput);
+            UnityPhysxVehicleController aiPhysx = chassisRoot.gameObject.AddComponent<UnityPhysxVehicleController>();
+            aiPhysx.Initialize(sim, wFl, wFr, wRl, wRr, entityId, actorCtx);
+            aiPhysx.FrontalDamageAttenuation = frontalDamageAttenuation;
+            aiPhysx.OnPhysxCollision += HandlePhysxCollision;
 
-            if (_policeEntities.Count == 0 && _convoyEntity == null && _escortEntity == null && _raceEntities.Count == 0)
-                return;
+            if (_countdownHold)
+            {
+                VehicleInputFrame holdBrakeInput = new VehicleInputFrame(
+                    throttle: 0.0,
+                    brake: 1.0,
+                    steer: 0.0,
+                    handbrake: 1.0,
+                    autoShiftAssist: true);
+                aiPhysx.SetInput(in holdBrakeInput);
+            }
 
+            return aiPhysx;
+        }
+
+        private void StepAiFixedTick(VehicleSimulation playerSim, double fixedDt)
+        {
             VehiclePhysicalState playerState = playerSim.CurrentState;
             VehicleInputFrame holdBrakeInput = new VehicleInputFrame(
                 throttle: 0.0,
@@ -790,14 +918,17 @@ namespace Blacktop.Unity.Runtime
             for (int i = 0; i < _policeEntities.Count; i++)
             {
                 AiEntity unit = _policeEntities[i];
+                if (unit.PhysxVehicle == null)
+                    continue;
+
                 if (_countdownHold)
                 {
-                    StepEntityWithInput(unit, in holdBrakeInput);
+                    unit.PhysxVehicle.SetInput(in holdBrakeInput);
                     continue;
                 }
 
                 if (unit.EmpRemainingSeconds > 0.0)
-                    unit.EmpRemainingSeconds = System.Math.Max(0.0, unit.EmpRemainingSeconds - FixedStepSeconds);
+                    unit.EmpRemainingSeconds = System.Math.Max(0.0, unit.EmpRemainingSeconds - fixedDt);
 
                 VehiclePhysicalState aiState = unit.Simulation.CurrentState;
                 VehicleInputFrame rawInput = AiVehicleDriverController.ComputePursuitInput(
@@ -808,36 +939,39 @@ namespace Blacktop.Unity.Runtime
                     lateralOffsetMeters: unit.LateralOffsetMeters);
 
                 VehicleInputFrame effectiveInput = EmpEmitterController.ApplyDisruptionToInput(in rawInput, unit.EmpRemainingSeconds);
-                StepEntityWithInput(unit, in effectiveInput);
+                unit.PhysxVehicle.SetInput(in effectiveInput);
             }
 
-            if (_convoyEntity != null)
+            if (_convoyEntity != null && _convoyEntity.PhysxVehicle != null)
             {
                 if (_countdownHold)
-                    StepEntityWithInput(_convoyEntity, in holdBrakeInput);
+                    _convoyEntity.PhysxVehicle.SetInput(in holdBrakeInput);
                 else
-                    StepConvoyEntity(_convoyEntity);
+                    DriveConvoyEntity(_convoyEntity, fixedDt);
             }
 
-            if (_escortEntity != null)
+            if (_escortEntity != null && _escortEntity.PhysxVehicle != null)
             {
                 if (_countdownHold)
-                    StepEntityWithInput(_escortEntity, in holdBrakeInput);
+                    _escortEntity.PhysxVehicle.SetInput(in holdBrakeInput);
                 else
-                    StepEscortEntity(_escortEntity);
+                    DriveEscortEntity(_escortEntity, fixedDt);
             }
 
             for (int i = 0; i < _raceEntities.Count; i++)
             {
                 AiEntity rival = _raceEntities[i];
+                if (rival.PhysxVehicle == null)
+                    continue;
+
                 if (_countdownHold)
                 {
-                    StepEntityWithInput(rival, in holdBrakeInput);
+                    rival.PhysxVehicle.SetInput(in holdBrakeInput);
                     continue;
                 }
 
                 if (rival.EmpRemainingSeconds > 0.0)
-                    rival.EmpRemainingSeconds = System.Math.Max(0.0, rival.EmpRemainingSeconds - FixedStepSeconds);
+                    rival.EmpRemainingSeconds = System.Math.Max(0.0, rival.EmpRemainingSeconds - fixedDt);
 
                 VehiclePhysicalState rivalState = rival.Simulation.CurrentState;
                 VehicleInputFrame rawInput = AiVehicleDriverController.ComputeRingCruiseInput(
@@ -847,10 +981,8 @@ namespace Blacktop.Unity.Runtime
                     maxThrottleScale: 0.96);
 
                 VehicleInputFrame effectiveInput = EmpEmitterController.ApplyDisruptionToInput(in rawInput, rival.EmpRemainingSeconds);
-                StepEntityWithInput(rival, in effectiveInput);
+                rival.PhysxVehicle.SetInput(in effectiveInput);
             }
-
-            _simWorld.ResolveAllVehicleCollisions();
 
             if (!_countdownHold && _pursuitRuntime.IsActive && _policeSimulations.Count > 0)
             {
@@ -868,7 +1000,7 @@ namespace Blacktop.Unity.Runtime
                     rivalTargets: rivals,
                     playerNotoriety: notoriety,
                     factBus: bus,
-                    fixedDt: FixedStepSeconds,
+                    fixedDt: fixedDt,
                     legalFineCredits: Phase2DomainSessionController.DefaultLegalFineCredits,
                     impoundReleaseFeeCredits: Phase2DomainSessionController.DefaultImpoundReleaseFeeCredits);
 
@@ -886,23 +1018,15 @@ namespace Blacktop.Unity.Runtime
                 if (_convoyReachedCruiseSpeed || _convoyEntity.Simulation.CurrentState.CumulativeStructuralDamageNormalized >= HeistMissionRuntime.DefaultDestroyDamageThreshold)
                 {
                     PlayerGarageState garage = domainController != null ? domainController.PlayerGarage : _fallbackGarage;
-                    _heistRuntime.StepMission(_convoyEntity.Simulation, garage, FixedStepSeconds);
+                    _heistRuntime.StepMission(_convoyEntity.Simulation, garage, fixedDt);
                 }
             }
         }
 
-        private static void StepEntityWithInput(AiEntity entity, in VehicleInputFrame input)
-        {
-            entity.PrevSnapshot = entity.CurrSnapshot;
-            VehiclePhysicalState stepped = entity.Simulation.Step(in input, FixedStepSeconds);
-            entity.CurrSnapshot = entity.Simulation.CurrentVisualSnapshot;
-            entity.WorldEntry.PreImpactRecorder.Record(in stepped, in input);
-        }
-
-        private void StepConvoyEntity(AiEntity convoy)
+        private void DriveConvoyEntity(AiEntity convoy, double fixedDt)
         {
             if (convoy.EmpRemainingSeconds > 0.0)
-                convoy.EmpRemainingSeconds = System.Math.Max(0.0, convoy.EmpRemainingSeconds - FixedStepSeconds);
+                convoy.EmpRemainingSeconds = System.Math.Max(0.0, convoy.EmpRemainingSeconds - fixedDt);
 
             VehiclePhysicalState state = convoy.Simulation.CurrentState;
             VehicleInputFrame rawInput;
@@ -925,16 +1049,13 @@ namespace Blacktop.Unity.Runtime
             }
 
             VehicleInputFrame effectiveInput = EmpEmitterController.ApplyDisruptionToInput(in rawInput, convoy.EmpRemainingSeconds);
-            convoy.PrevSnapshot = convoy.CurrSnapshot;
-            VehiclePhysicalState stepped = convoy.Simulation.Step(in effectiveInput, FixedStepSeconds);
-            convoy.CurrSnapshot = convoy.Simulation.CurrentVisualSnapshot;
-            convoy.WorldEntry.PreImpactRecorder.Record(in stepped, in effectiveInput);
+            convoy.PhysxVehicle.SetInput(in effectiveInput);
         }
 
-        private void StepEscortEntity(AiEntity escort)
+        private void DriveEscortEntity(AiEntity escort, double fixedDt)
         {
             if (escort.EmpRemainingSeconds > 0.0)
-                escort.EmpRemainingSeconds = System.Math.Max(0.0, escort.EmpRemainingSeconds - FixedStepSeconds);
+                escort.EmpRemainingSeconds = System.Math.Max(0.0, escort.EmpRemainingSeconds - fixedDt);
 
             VehiclePhysicalState state = escort.Simulation.CurrentState;
             VehicleInputFrame rawInput;
@@ -974,10 +1095,95 @@ namespace Blacktop.Unity.Runtime
             }
 
             VehicleInputFrame effectiveInput = EmpEmitterController.ApplyDisruptionToInput(in rawInput, escort.EmpRemainingSeconds);
-            escort.PrevSnapshot = escort.CurrSnapshot;
-            VehiclePhysicalState stepped = escort.Simulation.Step(in effectiveInput, FixedStepSeconds);
-            escort.CurrSnapshot = escort.Simulation.CurrentVisualSnapshot;
-            escort.WorldEntry.PreImpactRecorder.Record(in stepped, in effectiveInput);
+            escort.PhysxVehicle.SetInput(in effectiveInput);
+        }
+
+        private void HandlePhysxCollision(UnityPhysxVehicleController self, Collision collision)
+        {
+            if (self == null || collision == null || self.Simulation == null)
+                return;
+
+            UnityPhysxVehicleController other = null;
+            if (collision.rigidbody != null)
+            {
+                other = collision.rigidbody.GetComponent<UnityPhysxVehicleController>()
+                    ?? collision.rigidbody.GetComponentInParent<UnityPhysxVehicleController>();
+            }
+            if (other == null && collision.collider != null)
+                other = collision.collider.GetComponentInParent<UnityPhysxVehicleController>();
+
+            if (other == null || other == self || other.Simulation == null)
+                return;
+
+            double impulseMag = collision.impulse.magnitude;
+            if (impulseMag < 1.0 && self.Body != null)
+                impulseMag = collision.relativeVelocity.magnitude * self.Body.mass * 0.5;
+            if (impulseMag <= CollisionFactMinImpulseNewtonSec)
+                return;
+
+            string selfKey = !string.IsNullOrEmpty(self.EntityId)
+                ? self.EntityId
+                : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(self).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            string otherKey = !string.IsNullOrEmpty(other.EntityId)
+                ? other.EntityId
+                : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(other).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            string pairKey = string.CompareOrdinal(selfKey, otherKey) <= 0
+                ? $"{selfKey}|{otherKey}"
+                : $"{otherKey}|{selfKey}";
+
+            double now = Time.fixedTimeAsDouble;
+            if (_pairCooldownEndTime.TryGetValue(pairKey, out double cooldownUntil) && now < cooldownUntil)
+                return;
+
+            _pairCooldownEndTime[pairKey] = now + CollisionFactCooldownSeconds;
+
+            VehiclePhysicalState sa = self.Simulation.CurrentState;
+            VehiclePhysicalState sb = other.Simulation.CurrentState;
+
+            Vec3 delta = sb.Position - sa.Position;
+            Vec3 flatDelta = new Vec3(delta.X, 0.0, delta.Z);
+            Vec3 normalAtoB = flatDelta.LengthSquared > MathUtil.Epsilon
+                ? flatDelta.Normalized()
+                : sa.Orientation.Forward;
+
+            double approachA = Vec3.Dot(sa.LinearVelocity, normalAtoB);
+            double approachB = Vec3.Dot(sb.LinearVelocity, -normalAtoB);
+            bool selfIsSource = approachA >= approachB;
+
+            UnityPhysxVehicleController source = selfIsSource ? self : other;
+            UnityPhysxVehicleController target = selfIsSource ? other : self;
+            VehiclePhysicalState sSrc = source.Simulation.CurrentState;
+            VehiclePhysicalState sTgt = target.Simulation.CurrentState;
+
+            double relSpeed = System.Math.Max(
+                collision.relativeVelocity.magnitude,
+                (sSrc.LinearVelocity - sTgt.LinearVelocity).Length);
+
+            PreImpactKinematicsSummary preImpact = source.PreImpactRecorder != null
+                ? source.PreImpactRecorder.BuildSummary(sTgt.Position, sTgt.LinearVelocity, relSpeed)
+                : new PreImpactKinematicsSummary(0.0, 0.0, 0.0, 0.0, 0.0, relSpeed, false);
+
+            IFactEventBus bus = domainController != null ? domainController.FactBus : _fallbackFactBus;
+            bus.Publish(new VehicleCollisionFact(
+                eventId: $"v2v_col_{++_nextCollisionFactId:D6}",
+                tick: sSrc.Tick,
+                elapsedSeconds: sSrc.ElapsedSeconds,
+                sourceActor: source.ActorContext,
+                targetActor: target.ActorContext,
+                sourceVehicleId: ResolveCollisionVehicleId(source),
+                targetVehicleId: ResolveCollisionVehicleId(target),
+                impactImpulseNewtonSec: impulseMag,
+                relativeSpeedMps: relSpeed,
+                preImpactKinematics: preImpact));
+        }
+
+        private string ResolveCollisionVehicleId(UnityPhysxVehicleController ctrl)
+        {
+            if (ctrl == null)
+                return string.Empty;
+            if (bridge != null && ctrl == bridge.PhysxVehicle && domainController != null && !string.IsNullOrEmpty(domainController.ActiveVehicleId))
+                return domainController.ActiveVehicleId;
+            return !string.IsNullOrEmpty(ctrl.EntityId) ? ctrl.EntityId : FallbackPlayerVehicleId;
         }
 
         private void HandleVehicleReset()
@@ -989,63 +1195,42 @@ namespace Blacktop.Unity.Runtime
             ClearRaceOpponents();
             ClearCheckpointGates();
             _countdownHold = false;
-            if (!string.IsNullOrEmpty(_registeredPlayerWorldId))
-            {
-                _simWorld.RemoveVehicle(_registeredPlayerWorldId);
-                _registeredPlayerWorldId = null;
-            }
+            _pairCooldownEndTime.Clear();
             UpdateObjectiveStateAndBeacon();
         }
 
-        private void SyncPlayerEntry(VehicleSimulation playerSim, in VehicleInputFrame playerInput)
+        private void SyncPlayerPhysxMetadata()
         {
-            _simWorld.FactBus = domainController != null ? domainController.FactBus : _fallbackFactBus;
-
-            string desiredVehicleId = domainController != null && !string.IsNullOrEmpty(domainController.ActiveVehicleId)
-                ? domainController.ActiveVehicleId
-                : FallbackPlayerVehicleId;
+            if (bridge == null || bridge.PhysxVehicle == null || bridge.Simulation == null)
+                return;
 
             bool heistActive = HasActiveHeistConvoy;
-            ActorContext desiredCtx = new ActorContext(
+            SessionType sessionType = heistActive
+                ? SessionType.VehicleActionHeist
+                : (bridge.IsStreetActionActive ? SessionType.OpenWorld : SessionType.OfficialRace);
+            if (!heistActive && domainController != null && domainController.IsIllegalRaceActive)
+                sessionType = SessionType.IllegalRace;
+
+            ActorRole role = heistActive
+                ? ActorRole.HeistCrew
+                : (domainController != null && (domainController.IsOfficialRaceActive || domainController.IsIllegalRaceActive)
+                    ? ActorRole.RaceParticipant
+                    : ActorRole.UninvolvedPlayer);
+
+            bridge.PhysxVehicle.ActorContext = new ActorContext(
                 actorId: Phase2DomainSessionController.PlayerDriverId,
-                sessionId: heistActive ? "unity_heist" : "unity_track",
-                sessionType: heistActive
-                    ? SessionType.VehicleActionHeist
-                    : (bridge != null && bridge.IsStreetActionActive ? SessionType.OpenWorld : SessionType.OfficialRace),
-                role: heistActive ? ActorRole.HeistCrew : ActorRole.UninvolvedPlayer);
+                sessionId: heistActive ? "unity_heist" : (domainController != null && domainController.IsIllegalRaceActive ? "unity_illegal_race" : "unity_track"),
+                sessionType: sessionType,
+                role: role);
 
             double frontalAttenuation = 1.0;
             if (_gadgetController != null)
             {
                 frontalAttenuation = RammingBumperEvaluator.ComputeFrontalDamageAttenuation(
                     _gadgetController.GetActiveMountedSpecsSnapshot(),
-                    playerSim.SessionCapabilities);
+                    bridge.Simulation.SessionCapabilities);
             }
-
-            WorldVehicleEntry entry = null;
-            if (!string.IsNullOrEmpty(_registeredPlayerWorldId))
-            {
-                entry = _simWorld.FindVehicle(_registeredPlayerWorldId);
-                if (entry == null || entry.Simulation != playerSim || !string.Equals(_registeredPlayerWorldId, desiredVehicleId, StringComparison.Ordinal))
-                {
-                    _simWorld.RemoveVehicle(_registeredPlayerWorldId);
-                    entry = null;
-                }
-            }
-
-            if (entry == null)
-            {
-                entry = _simWorld.AddVehicle(desiredVehicleId, playerSim, desiredCtx, frontalAttenuation);
-                _registeredPlayerWorldId = desiredVehicleId;
-            }
-            else
-            {
-                entry.ActorContext = desiredCtx;
-                entry.FrontalDamageAttenuation = frontalAttenuation;
-            }
-
-            VehiclePhysicalState s = playerSim.CurrentState;
-            entry.PreImpactRecorder.Record(in s, in playerInput);
+            bridge.PhysxVehicle.FrontalDamageAttenuation = frontalAttenuation;
         }
 
         private void EnsureInitialized()
@@ -1053,6 +1238,7 @@ namespace Blacktop.Unity.Runtime
             ResolveReferences();
             EnsureSpecsAndMaterials();
             SubscribeBridge();
+            EnsurePlayerPhysxSubscribed();
         }
 
         private void ResolveReferences()
@@ -1074,22 +1260,40 @@ namespace Blacktop.Unity.Runtime
             }
         }
 
+        private void EnsurePlayerPhysxSubscribed()
+        {
+            UnityPhysxVehicleController current = bridge != null ? bridge.PhysxVehicle : null;
+            if (current == _subscribedPlayerPhysx)
+                return;
+
+            if (_subscribedPlayerPhysx != null)
+                _subscribedPlayerPhysx.OnPhysxCollision -= HandlePhysxCollision;
+
+            _subscribedPlayerPhysx = current;
+            if (_subscribedPlayerPhysx != null)
+                _subscribedPlayerPhysx.OnPhysxCollision += HandlePhysxCollision;
+        }
+
         private void SubscribeBridge()
         {
             if (_subscribed || bridge == null)
                 return;
 
-            bridge.OnSimulationStepped += HandleSimulationStepped;
             bridge.OnVehicleReset += HandleVehicleReset;
             _subscribed = true;
         }
 
         private void UnsubscribeBridge()
         {
+            if (_subscribedPlayerPhysx != null)
+            {
+                _subscribedPlayerPhysx.OnPhysxCollision -= HandlePhysxCollision;
+                _subscribedPlayerPhysx = null;
+            }
+
             if (!_subscribed || bridge == null)
                 return;
 
-            bridge.OnSimulationStepped -= HandleSimulationStepped;
             bridge.OnVehicleReset -= HandleVehicleReset;
             _subscribed = false;
         }
@@ -1123,7 +1327,9 @@ namespace Blacktop.Unity.Runtime
             if (entity == null)
                 return;
 
-            _simWorld.RemoveVehicle(entity.EntityId);
+            if (entity.PhysxVehicle != null)
+                entity.PhysxVehicle.OnPhysxCollision -= HandlePhysxCollision;
+
             if (entity.RootObject != null)
                 Destroy(entity.RootObject);
 
@@ -1157,20 +1363,6 @@ namespace Blacktop.Unity.Runtime
             return nearest;
         }
 
-        private void ApplyAllEntityVisualPoses()
-        {
-            for (int i = 0; i < _policeEntities.Count; i++)
-                ApplyEntityVisualPose(_policeEntities[i]);
-
-            if (_convoyEntity != null)
-                ApplyEntityVisualPose(_convoyEntity);
-            if (_escortEntity != null)
-                ApplyEntityVisualPose(_escortEntity);
-
-            for (int i = 0; i < _raceEntities.Count; i++)
-                ApplyEntityVisualPose(_raceEntities[i]);
-        }
-
         private void UpdateObjectiveStateAndBeacon()
         {
             float beaconBaseHeight = 4.2f;
@@ -1179,7 +1371,9 @@ namespace Blacktop.Unity.Runtime
             if (HasActiveHeistConvoy && _convoyEntity != null && _convoyEntity.Simulation != null)
             {
                 _hasActiveObjective = true;
-                _activeObjectiveWorldPosition = _convoyEntity.Simulation.CurrentState.Position.ToUnity();
+                _activeObjectiveWorldPosition = _convoyEntity.ChassisRoot != null
+                    ? _convoyEntity.ChassisRoot.position
+                    : _convoyEntity.Simulation.CurrentState.Position.ToUnity();
                 _activeObjectiveLabel = "Armored Convoy";
                 beaconBaseHeight = 4.3f;
                 beaconColor = new Color(1.0f, 0.78f, 0.16f);
@@ -1217,7 +1411,9 @@ namespace Blacktop.Unity.Runtime
                 if (nearestUnit != null)
                 {
                     _hasActiveObjective = true;
-                    _activeObjectiveWorldPosition = nearestUnit.Simulation.CurrentState.Position.ToUnity();
+                    _activeObjectiveWorldPosition = nearestUnit.ChassisRoot != null
+                        ? nearestUnit.ChassisRoot.position
+                        : nearestUnit.Simulation.CurrentState.Position.ToUnity();
                     _activeObjectiveLabel = "Evade Police";
                     beaconBaseHeight = 3.8f;
                     beaconColor = new Color(1.0f, 0.24f, 0.20f);
@@ -1275,22 +1471,21 @@ namespace Blacktop.Unity.Runtime
             _objectiveBeaconDiamond = diamond.transform;
         }
 
-        private static void ApplyEntityVisualPose(AiEntity entity)
+        private static void ApplyInitialWheelPoses(
+            in VehicleVisualSnapshot pose,
+            Transform wFl,
+            Transform wFr,
+            Transform wRl,
+            Transform wRr)
         {
-            if (entity == null)
-                return;
-
-            VehicleVisualSnapshot pose = entity.CurrSnapshot;
-            if (entity.ChassisRoot != null)
-                entity.ChassisRoot.SetPositionAndRotation(pose.ChassisPosition.ToUnity(), pose.ChassisOrientation.ToUnity());
-            if (entity.WheelFL != null)
-                entity.WheelFL.SetPositionAndRotation(pose.FrontLeftWheel.CenterWorld.ToUnity(), pose.FrontLeftWheel.OrientationWorld.ToUnity());
-            if (entity.WheelFR != null)
-                entity.WheelFR.SetPositionAndRotation(pose.FrontRightWheel.CenterWorld.ToUnity(), pose.FrontRightWheel.OrientationWorld.ToUnity());
-            if (entity.WheelRL != null)
-                entity.WheelRL.SetPositionAndRotation(pose.RearLeftWheel.CenterWorld.ToUnity(), pose.RearLeftWheel.OrientationWorld.ToUnity());
-            if (entity.WheelRR != null)
-                entity.WheelRR.SetPositionAndRotation(pose.RearRightWheel.CenterWorld.ToUnity(), pose.RearRightWheel.OrientationWorld.ToUnity());
+            if (wFl != null)
+                wFl.SetPositionAndRotation(pose.FrontLeftWheel.CenterWorld.ToUnity(), pose.FrontLeftWheel.OrientationWorld.ToUnity());
+            if (wFr != null)
+                wFr.SetPositionAndRotation(pose.FrontRightWheel.CenterWorld.ToUnity(), pose.FrontRightWheel.OrientationWorld.ToUnity());
+            if (wRl != null)
+                wRl.SetPositionAndRotation(pose.RearLeftWheel.CenterWorld.ToUnity(), pose.RearLeftWheel.OrientationWorld.ToUnity());
+            if (wRr != null)
+                wRr.SetPositionAndRotation(pose.RearRightWheel.CenterWorld.ToUnity(), pose.RearRightWheel.OrientationWorld.ToUnity());
         }
 
         private void EnsureSpecsAndMaterials()
@@ -1367,7 +1562,7 @@ namespace Blacktop.Unity.Runtime
             root.transform.SetParent(transform, false);
 
             GameObject chassis = new GameObject("ChassisVisual");
-            chassis.layer = IgnoreRaycastLayer;
+            chassis.layer = DefaultLayer;
             chassis.transform.SetParent(root.transform, false);
             chassisRoot = chassis.transform;
 
@@ -1428,7 +1623,7 @@ namespace Blacktop.Unity.Runtime
             root.transform.SetParent(transform, false);
 
             GameObject chassis = new GameObject("ChassisVisual");
-            chassis.layer = IgnoreRaycastLayer;
+            chassis.layer = DefaultLayer;
             chassis.transform.SetParent(root.transform, false);
             chassisRoot = chassis.transform;
 
@@ -1486,7 +1681,7 @@ namespace Blacktop.Unity.Runtime
             root.transform.SetParent(transform, false);
 
             GameObject chassis = new GameObject("ChassisVisual");
-            chassis.layer = IgnoreRaycastLayer;
+            chassis.layer = DefaultLayer;
             chassis.transform.SetParent(root.transform, false);
             chassisRoot = chassis.transform;
 
@@ -1542,7 +1737,7 @@ namespace Blacktop.Unity.Runtime
             root.transform.SetParent(transform, false);
 
             GameObject chassis = new GameObject("ChassisVisual");
-            chassis.layer = IgnoreRaycastLayer;
+            chassis.layer = DefaultLayer;
             chassis.transform.SetParent(root.transform, false);
             chassisRoot = chassis.transform;
 

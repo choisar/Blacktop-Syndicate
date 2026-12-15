@@ -1,6 +1,6 @@
 # Blacktop Syndicate — 세션 핸드오프 및 현재 진행 현황
 
-**기준 시점:** 2026-12-13 · **활성 브랜치:** `phase2/integration` (`main`은 `bb97fd0` Phase 1 기준선 유지)  
+**기준 시점:** 2026-12-16 · **활성 브랜치:** `arch/unity-physx-hybrid` (`main`은 `9f1af21` 순수 C# 6-DOF 기준선 유지)  
 **정본 문서 (필독):**
 - 사람용 기획서 (v1.4): [`docs/GDD_human_ko.md`](./GDD_human_ko.md)
 - AI 에이전트 설계 계약서 (v1.4): [`docs/AGENT_SPEC.md`](./AGENT_SPEC.md)
@@ -57,9 +57,10 @@
 
 ---
 
-## 2. `PRODUCTION-ENGINE` 평가 요약 (`DEFERRED`)
+## 2. `PRODUCTION-ENGINE` 결정 (`AGREED: Unity 6` — v1.5 하이브리드 아키텍처)
 
-- **현재 아키텍처 이식성 검증:** `core/` 전체(물리 6-DOF, `VehicleDamageModel`, V2V 월드, 가젯, AI, 경찰·보험·차고·레이스·하이스트·게임 플로우 도메인, 영속화)가 `.NET Standard 2.1` + `"noEngineReferences": true`를 100% 유지하며 Unity 없이 `dotnet test`에서 **102/102** 독립 검증됨.
-- **옵션 A — Unity 6 유지:** 현재 어댑터(`UnityWorldCollisionQueryAdapter`, `VehicleSimulationBridge`, `Phase2WorldEntitiesController`)와 URP 씬·오디오·HUD가 이미 동작하므로 콘텐츠/멀티플레이어(Netcode/Dedicated Server) 확장이 가장 빠름.
-- **옵션 B — Unreal Engine 5 C++ 이식:** `core/`가 `UnityEngine`에 의존하지 않으므로 도메인/물리 수학을 UE5 C++(또는 `.NET` 서버 권한 코어 + UE5 클라이언트)로 이전하는 비용이 낮게 격리되어 있음.
-- **권고:** MVP Phase 2 검증이 완료된 현 시점에서는 **멀티플레이어 프로토타이핑(`NETWORK`) 전까지 Unity 6 유지**가 가장 효율적이며, 최종 결정은 사용자 승인에 따름(`PRODUCTION-ENGINE` = `DEFERRED`).
+- **엔진 확정:** `arch/unity-physx-hybrid` 브랜치에서 `PRODUCTION-ENGINE`을 **`Unity 6`**로 확정(`AGENT_SPEC.md` v1.5).
+- **역할 분담 (`ARCH-01` v1.5):**
+  - **Unity 6 PhysX (`unity/`):** `UnityPhysxVehicleController` (`Rigidbody` + `BoxCollider` + 4륜 `Physics.RaycastNonAlloc` 서스펜션 + `OnCollisionEnter`), `SpringJoint` 기반 V2V/앵커 작살·윈치 테더(`VehicleGadgetController`), `Rigidbody` + `BoxCollider` 탈락 파츠 물리(`VehicleDamageVisualController` + `VehicleDebrisMarker`).
+  - **순수 C# 코어 (`core/`, `"noEngineReferences": true`):** 모든 도메인 규칙(`Police`, `Insurance`, `Garage`, `Race`, `Heist`, `GameFlow`, `Diagnostics`, `Persistence`), `FactEventBus`, `PowertrainAndBrakeSolver`, `VehicleDamageModel`, 관측 텔레메트리(`PlayerObservableTelemetryBundle`), 헤드리스 `dotnet test` (**102/102 통과**).
+- **비교 방법:** `main` (`9f1af21`)은 순수 C# 6-DOF 기준선, `arch/unity-physx-hybrid`는 Unity PhysX 하이브리드 전환 브랜치로 분리되어 있어 Unity Play Mode에서 직접 주행·충돌·파츠 낙하·`SpringJoint` 체감을 비교할 수 있음.

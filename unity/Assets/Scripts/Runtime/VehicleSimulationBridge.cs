@@ -1,4 +1,5 @@
 using System;
+using Blacktop.Core.Events;
 using Blacktop.Core.Math;
 using Blacktop.Core.Physics;
 using Blacktop.Core.Profiles;
@@ -9,14 +10,11 @@ using UnityEngine;
 namespace Blacktop.Unity.Runtime
 {
     /// <summary>
-    /// Presentation bridge stepping pure C# VehicleSimulation on a fixed 120 Hz accumulator
-    /// and interpolating visual chassis/wheel poses every render frame (ARCH-01 / PHYS-01).
+    /// Presentation and session bridge connecting pure C# VehicleSimulation to Unity PhysX
+    /// (UnityPhysxVehicleController) while updating brake lights, nitrous flames, telemetry, and events (ARCH-01 / PHYS-01).
     /// </summary>
     public sealed class VehicleSimulationBridge : MonoBehaviour
     {
-        private const double FixedStepSeconds = VehicleSimulation.DefaultFixedDeltaTime; // 1 / 120 s
-        private const int MaxSubstepsPerFrame = 12;
-
         private const float ReverseEngageThrottleReleaseSeconds = 0.2f;
 
         public struct ExternalDriverOverride
@@ -52,10 +50,10 @@ namespace Blacktop.Unity.Runtime
         private PhysicsProfile _streetActionProfile;
         private VehicleSimulation _simulation;
         private TelemetryRecorder _telemetryRecorder;
+        private UnityPhysxVehicleController _physxVehicle;
 
-        private VehicleVisualSnapshot _prevSnapshot;
-        private VehicleVisualSnapshot _currSnapshot;
-        private double _accumulatorSeconds;
+        private VehicleInputFrame _lastStepInput;
+        private long _lastObservedTick = -1;
 
         private readonly DriverInputConditioner _inputConditioner = new DriverInputConditioner();
         private ExternalDriverOverride _externalOverride;
@@ -65,7 +63,7 @@ namespace Blacktop.Unity.Runtime
         /// <summary>Raised after the vehicle is reset to spawn (clear skidmarks, smoke, etc.).</summary>
         public event Action OnVehicleReset;
 
-        /// <summary>Raised after each 120 Hz simulation step (used by Phase 2 pre-impact/domain controllers).</summary>
+        /// <summary>Raised after each fixed simulation step (used by Phase 2 pre-impact/domain controllers).</summary>
         public event Action<VehicleSimulation, VehicleInputFrame> OnSimulationStepped;
 
         /// <summary>Raised after toggling between STREET_ACTION and COMPETITIVE PhysicsProfiles.</summary>
@@ -76,6 +74,8 @@ namespace Blacktop.Unity.Runtime
 
         public VehicleSimulation Simulation => _simulation;
         public TelemetryRecorder TelemetryRecorder => _telemetryRecorder;
+        public UnityPhysxVehicleController PhysxVehicle => _physxVehicle;
+        public Rigidbody VehicleRigidbody => _physxVehicle != null ? _physxVehicle.Body : null;
         public bool IsStreetActionActive =>
             _simulation != null && _simulation.ActiveProfile.ProfileId == PhysicsProfilePresets.StreetActionId;
 
@@ -90,6 +90,141 @@ namespace Blacktop.Unity.Runtime
         public void ClearExternalDriverOverride() => _externalOverride.Active = false;
 
         public void Initialize(UnityWorldCollisionQueryAdapter worldQuery)
+        {
+            InitializeSimulationCore(worldQuery);
+            EnsurePhysxVehicleAttached();
+        }
+
+        private void Awake()
+        {
+            if (_simulation == null)
+            {
+                UnityWorldCollisionQueryAdapter adapter = GetComponent<UnityWorldCollisionQueryAdapter>();
+                if (adapter == null)
+                    adapter = gameObject.AddComponent<UnityWorldCollisionQueryAdapter>();
+                InitializeSimulationCore(adapter);
+            }
+
+            if (chassisVisualRoot != null && _physxVehicle == null)
+                EnsurePhysxVehicleAttached();
+        }
+
+        private void Start()
+        {
+            if (_simulation == null)
+            {
+                UnityWorldCollisionQueryAdapter adapter = GetComponent<UnityWorldCollisionQueryAdapter>();
+                if (adapter == null)
+                    adapter = gameObject.AddComponent<UnityWorldCollisionQueryAdapter>();
+                Initialize(adapter);
+            }
+            else if (_physxVehicle == null)
+            {
+                EnsurePhysxVehicleAttached();
+            }
+        }
+
+        private void Update()
+        {
+            if (_simulation == null)
+                return;
+
+            if (_physxVehicle == null)
+                EnsurePhysxVehicleAttached();
+
+            HandleDiscreteHotkeys();
+            _lastStepInput = SampleDriverInput(Time.deltaTime);
+            _pendingShiftDelta = 0;
+
+            if (_physxVehicle != null)
+                _physxVehicle.SetInput(in _lastStepInput);
+
+            ApplyVisualPose(_lastStepInput.Brake > 0.05 || _lastStepInput.Handbrake > 0.05);
+        }
+
+        private void FixedUpdate()
+        {
+            if (_simulation == null)
+                return;
+
+            if (_physxVehicle == null)
+                EnsurePhysxVehicleAttached();
+
+            long currentTick = _simulation.CurrentState.Tick;
+            if (currentTick != _lastObservedTick)
+            {
+                _lastObservedTick = currentTick;
+                _telemetryRecorder.ObserveStep(_simulation);
+                OnSimulationStepped?.Invoke(_simulation, _lastStepInput);
+            }
+        }
+
+        public void TogglePhysicsProfile()
+        {
+            if (_simulation == null)
+                return;
+
+            if (IsStreetActionActive)
+            {
+                // Dedicated Test Track mode allows testing COMPETITIVE profile with Nitrous optional or strict Official flags
+                _simulation.SwitchPhysicsProfile(_competitiveProfile, SessionCapabilityFlags.OfficialRaceDirection);
+            }
+            else
+            {
+                _simulation.SwitchPhysicsProfile(_streetActionProfile, SessionCapabilityFlags.OpenWorldAndHeistDirection);
+            }
+
+            if (_physxVehicle != null)
+            {
+                _physxVehicle.ActorContext = BuildPlayerActorContext();
+                _physxVehicle.SyncMassPropertiesFromSetup();
+            }
+
+            OnProfileSwitched?.Invoke();
+        }
+
+        /// <summary>Applies a (cloned) setup to the live simulation; core recomputes mass properties.</summary>
+        public void ApplyLiveSetup(VehicleSetup setup)
+        {
+            if (_simulation == null || setup == null)
+                return;
+            _simulation.ApplyUpdatedSetup(setup);
+            if (_physxVehicle != null)
+                _physxVehicle.SyncMassPropertiesFromSetup();
+        }
+
+        public void ResetSetupToBaseline()
+        {
+            if (_simulation == null)
+                return;
+            _simulation.ApplyUpdatedSetup(PrototypeVehicleCatalog.CreateBaselineSetup());
+            if (_physxVehicle != null)
+                _physxVehicle.SyncMassPropertiesFromSetup();
+            OnSetupReset?.Invoke();
+        }
+
+        public void ResetToSpawn()
+        {
+            if (_simulation == null)
+                return;
+
+            Quaternion spawnRot = Quaternion.Euler(spawnEulerDegrees);
+            if (_physxVehicle != null)
+                _physxVehicle.TeleportAndReset(spawnPosition, spawnRot);
+            else
+                _simulation.ResetVehicle(spawnPosition.ToCore(), spawnRot.ToCore());
+
+            _telemetryRecorder.Clear();
+            _lastObservedTick = _simulation.CurrentState.Tick;
+            _inputConditioner.Reset();
+            _throttleReleasedSeconds = 0f;
+            _pendingShiftDelta = 0;
+            _lastStepInput = new VehicleInputFrame();
+
+            OnVehicleReset?.Invoke();
+        }
+
+        private void InitializeSimulationCore(UnityWorldCollisionQueryAdapter worldQuery)
         {
             _worldQuery = worldQuery;
             _competitiveProfile = PhysicsProfilePresets.CreatePrototypeCompetitive();
@@ -112,114 +247,67 @@ namespace Blacktop.Unity.Runtime
                 spawnPosition.ToCore(),
                 Quaternion.Euler(spawnEulerDegrees).ToCore());
 
-            _telemetryRecorder = new TelemetryRecorder(fixedSimulationRateHz: 120.0, sampleIntervalTicks: 6);
-            _prevSnapshot = _simulation.CurrentVisualSnapshot;
-            _currSnapshot = _simulation.CurrentVisualSnapshot;
-            _accumulatorSeconds = 0.0;
-        }
-
-        private void Awake()
-        {
-            if (_simulation == null)
-            {
-                UnityWorldCollisionQueryAdapter adapter = GetComponent<UnityWorldCollisionQueryAdapter>();
-                if (adapter == null)
-                    adapter = gameObject.AddComponent<UnityWorldCollisionQueryAdapter>();
-                Initialize(adapter);
-            }
-        }
-
-        private void Update()
-        {
-            if (_simulation == null)
-                return;
-
-            HandleDiscreteHotkeys();
-            VehicleInputFrame input = SampleDriverInput(Time.deltaTime);
-
-            _accumulatorSeconds += Mathf.Min(Time.deltaTime, 0.1f);
-            int substeps = 0;
-
-            while (_accumulatorSeconds >= FixedStepSeconds && substeps < MaxSubstepsPerFrame)
-            {
-                _prevSnapshot = _currSnapshot;
-                VehicleInputFrame stepInput = substeps == 0
-                    ? input
-                    : new VehicleInputFrame(
-                        input.Throttle,
-                        input.Brake,
-                        input.Steer,
-                        input.Handbrake,
-                        input.ClutchDisengage,
-                        manualShiftDelta: 0,
-                        input.AutoShiftAssist,
-                        input.NitrousPressed,
-                        input.RequestElectronicAssists);
-
-                _simulation.Step(stepInput, FixedStepSeconds);
-                _telemetryRecorder.ObserveStep(_simulation);
-                OnSimulationStepped?.Invoke(_simulation, stepInput);
-                _currSnapshot = _simulation.CurrentVisualSnapshot;
-
-                _accumulatorSeconds -= FixedStepSeconds;
-                substeps++;
-            }
-
+            double fixedRateHz = Time.fixedDeltaTime > 1e-5f ? 1.0 / Time.fixedDeltaTime : 120.0;
+            _telemetryRecorder = new TelemetryRecorder(fixedSimulationRateHz: fixedRateHz, sampleIntervalTicks: 6);
+            _lastObservedTick = _simulation.CurrentState.Tick;
+            _lastStepInput = new VehicleInputFrame();
             _pendingShiftDelta = 0;
-
-            double alpha = _accumulatorSeconds / FixedStepSeconds;
-            VehicleVisualSnapshot renderPose = VehicleVisualSnapshot.Interpolate(_prevSnapshot, _currSnapshot, alpha);
-            ApplyVisualPose(renderPose, input.Brake > 0.05 || input.Handbrake > 0.05);
-        }
-
-        public void TogglePhysicsProfile()
-        {
-            if (_simulation == null)
-                return;
-
-            if (IsStreetActionActive)
-            {
-                // Dedicated Test Track mode allows testing COMPETITIVE profile with Nitrous optional or strict Official flags
-                _simulation.SwitchPhysicsProfile(_competitiveProfile, SessionCapabilityFlags.OfficialRaceDirection);
-            }
-            else
-            {
-                _simulation.SwitchPhysicsProfile(_streetActionProfile, SessionCapabilityFlags.OpenWorldAndHeistDirection);
-            }
-
-            OnProfileSwitched?.Invoke();
-        }
-
-        /// <summary>Applies a (cloned) setup to the live simulation; core recomputes mass properties.</summary>
-        public void ApplyLiveSetup(VehicleSetup setup)
-        {
-            if (_simulation == null || setup == null)
-                return;
-            _simulation.ApplyUpdatedSetup(setup);
-        }
-
-        public void ResetSetupToBaseline()
-        {
-            if (_simulation == null)
-                return;
-            _simulation.ApplyUpdatedSetup(PrototypeVehicleCatalog.CreateBaselineSetup());
-            OnSetupReset?.Invoke();
-        }
-
-        public void ResetToSpawn()
-        {
-            if (_simulation == null)
-                return;
-
-            _simulation.ResetVehicle(spawnPosition.ToCore(), Quaternion.Euler(spawnEulerDegrees).ToCore());
-            _telemetryRecorder.Clear();
-            _prevSnapshot = _simulation.CurrentVisualSnapshot;
-            _currSnapshot = _simulation.CurrentVisualSnapshot;
-            _accumulatorSeconds = 0.0;
-            _inputConditioner.Reset();
             _throttleReleasedSeconds = 0f;
+        }
 
-            OnVehicleReset?.Invoke();
+        private void EnsurePhysxVehicleAttached()
+        {
+            if (_simulation == null)
+                return;
+
+            GameObject host = chassisVisualRoot != null ? chassisVisualRoot.gameObject : gameObject;
+            if (_physxVehicle != null && _physxVehicle.gameObject != host)
+            {
+                BoxCollider oldCol = _physxVehicle.ChassisCollider;
+                Rigidbody oldRb = _physxVehicle.Body;
+                SafeDestroy(_physxVehicle);
+                if (oldCol != null)
+                    SafeDestroy(oldCol);
+                if (oldRb != null)
+                    SafeDestroy(oldRb);
+                _physxVehicle = null;
+            }
+
+            if (_physxVehicle == null)
+            {
+                _physxVehicle = host.GetComponent<UnityPhysxVehicleController>();
+                if (_physxVehicle == null)
+                    _physxVehicle = host.AddComponent<UnityPhysxVehicleController>();
+            }
+
+            _physxVehicle.Initialize(
+                _simulation,
+                wheelFrontLeft,
+                wheelFrontRight,
+                wheelRearLeft,
+                wheelRearRight,
+                entityId: "veh_rs30t_01",
+                actorContext: BuildPlayerActorContext());
+        }
+
+        private ActorContext BuildPlayerActorContext()
+        {
+            bool streetAction = IsStreetActionActive;
+            return new ActorContext(
+                actorId: Phase2DomainSessionController.PlayerDriverId,
+                sessionId: streetAction ? "unity_open" : "unity_official_race",
+                sessionType: streetAction ? SessionType.OpenWorld : SessionType.OfficialRace,
+                role: ActorRole.UninvolvedPlayer);
+        }
+
+        private static void SafeDestroy(UnityEngine.Object obj)
+        {
+            if (obj == null)
+                return;
+            if (Application.isPlaying)
+                Destroy(obj);
+            else
+                DestroyImmediate(obj);
         }
 
         private void HandleDiscreteHotkeys()
@@ -319,20 +407,8 @@ namespace Blacktop.Unity.Runtime
                 dt: dt);
         }
 
-        private void ApplyVisualPose(in VehicleVisualSnapshot pose, bool braking)
+        private void ApplyVisualPose(bool braking)
         {
-            if (chassisVisualRoot != null)
-                chassisVisualRoot.SetPositionAndRotation(pose.ChassisPosition.ToUnity(), pose.ChassisOrientation.ToUnity());
-
-            if (wheelFrontLeft != null)
-                wheelFrontLeft.SetPositionAndRotation(pose.FrontLeftWheel.CenterWorld.ToUnity(), pose.FrontLeftWheel.OrientationWorld.ToUnity());
-            if (wheelFrontRight != null)
-                wheelFrontRight.SetPositionAndRotation(pose.FrontRightWheel.CenterWorld.ToUnity(), pose.FrontRightWheel.OrientationWorld.ToUnity());
-            if (wheelRearLeft != null)
-                wheelRearLeft.SetPositionAndRotation(pose.RearLeftWheel.CenterWorld.ToUnity(), pose.RearLeftWheel.OrientationWorld.ToUnity());
-            if (wheelRearRight != null)
-                wheelRearRight.SetPositionAndRotation(pose.RearRightWheel.CenterWorld.ToUnity(), pose.RearRightWheel.OrientationWorld.ToUnity());
-
             if (brakeLightRenderer != null && brakeLightRenderer.material != null)
             {
                 brakeLightRenderer.material.color = braking

@@ -10,9 +10,11 @@ using UnityEngine;
 namespace Blacktop.Unity.Runtime
 {
     /// <summary>
-    /// Phase 2 Unity presentation & interactive controller for tactical vehicle gadgets (PHYS-01):
-    /// - Composes causal gadget mass & CG offsets via GadgetLoadoutComposer according to SessionCapabilityFlags.
-    /// - Fires/releases Harpoon Tether [G] and Front Winch [H] onto scene anchor pylons via IExternalForceSource.
+    /// Phase 2 Unity presentation &amp; interactive controller for tactical vehicle gadgets (PHYS-01):
+    /// - Composes causal gadget mass &amp; CG offsets via GadgetLoadoutComposer according to SessionCapabilityFlags
+    ///   and syncs Rigidbody mass/CoM via UnityPhysxVehicleController.
+    /// - Fires/releases Harpoon Tether [G] and Front Winch [H] onto AI Rigidbodies or static anchor pylons
+    ///   using real Unity PhysX SpringJoints.
     /// - Renders 16-segment tension-colored catenary cables and target lock highlight marker without ParticleSystem.
     /// </summary>
     public sealed class VehicleGadgetController : MonoBehaviour
@@ -24,12 +26,15 @@ namespace Blacktop.Unity.Runtime
         private const float AnchorAttachmentHeightOffset = 1.55f;
         private const float SmokeLifetimeSeconds = 1.15f;
 
-        private enum V2VTetherMode
-        {
-            None = 0,
-            Harpoon = 1,
-            Winch = 2
-        }
+        private const float HarpoonSpringNPerM = 4500f;
+        private const float HarpoonDamperNSecPerM = 1500f;
+        private const float HarpoonBreakForceN = 38000f;
+
+        private const float WinchSpringNPerM = 18000f;
+        private const float WinchDamperNSecPerM = 2200f;
+        private const float WinchBreakForceN = 32000f;
+        private const float WinchTargetRestLengthMetersConst = 3.5f;
+        private const float WinchReelSpeedMetersPerSec = 5.5f;
 
         private struct SmokeQuadParticle
         {
@@ -67,14 +72,21 @@ namespace Blacktop.Unity.Runtime
         private readonly EmpEmitterController _empController = new EmpEmitterController();
         private readonly SmokeDispenserController _smokeController = new SmokeDispenserController();
 
-        private HarpoonTetherForceSource _harpoonSource;
-        private WinchPullForceSource _winchSource;
-        private VehicleToVehicleTetherSource _v2vTether;
-        private Transform _harpoonAnchorTransform;
-        private Transform _winchAnchorTransform;
-        private Transform _v2vTargetTransform;
-        private V2VTetherMode _v2vMode;
-        private int _v2vSequence;
+        private SpringJoint _harpoonJoint;
+        private SpringJoint _winchJoint;
+        private Rigidbody _harpoonTargetBody;
+        private Rigidbody _winchTargetBody;
+        private Transform _harpoonTargetTransform;
+        private Transform _winchTargetTransform;
+        private Vector3 _harpoonStaticAnchorWorld;
+        private Vector3 _winchStaticAnchorWorld;
+        private string _harpoonTargetLabel = string.Empty;
+        private string _winchTargetLabel = string.Empty;
+        private bool _harpoonIsV2V;
+        private bool _winchIsV2V;
+        private bool _harpoonWasLatched;
+        private bool _winchWasLatched;
+        private bool _harpoonBroken;
 
         private LineRenderer _harpoonLine;
         private LineRenderer _winchLine;
@@ -103,7 +115,6 @@ namespace Blacktop.Unity.Runtime
 
         private bool _initialized;
         private bool _subscribed;
-        private bool _wasHarpoonBrokenLastFrame;
         private float _harpoonSnapNoticeTimer;
         private Transform _nearestInRangeAnchor;
         private float _nearestInRangeDistance = float.PositiveInfinity;
@@ -113,24 +124,23 @@ namespace Blacktop.Unity.Runtime
             bridge.Simulation != null &&
             bridge.Simulation.SessionCapabilities.AllowTacticalGadgets;
 
-        public bool IsV2VTetherAttached => _v2vTether != null && _v2vTether.IsActive && !_v2vTether.IsBroken;
-        public string ActiveV2VTargetLabel { get; private set; } = string.Empty;
+        public bool IsV2VTetherAttached =>
+            (IsHarpoonActive && _harpoonIsV2V) ||
+            (IsWinchActive && _winchIsV2V);
+
+        public string ActiveV2VTargetLabel =>
+            (IsHarpoonActive && _harpoonIsV2V)
+                ? _harpoonTargetLabel
+                : ((IsWinchActive && _winchIsV2V) ? _winchTargetLabel : string.Empty);
+
         public double EmpCooldownRemainingSeconds => _empController.CooldownRemainingSeconds;
         public double SmokeCooldownRemainingSeconds => _smokeController.CooldownRemainingSeconds;
         public bool IsSmokeActive => _smokeController.IsSmokeActive;
         public float HarpoonTensionNormalized { get; private set; }
 
-        public bool IsHarpoonActive =>
-            (_harpoonSource != null && _harpoonSource.IsActive && !_harpoonSource.IsBroken) ||
-            (IsV2VTetherAttached && _v2vMode == V2VTetherMode.Harpoon);
-
-        public bool IsHarpoonBroken =>
-            (_harpoonSource != null && _harpoonSource.IsBroken) ||
-            (_v2vTether != null && _v2vTether.IsBroken && _v2vMode == V2VTetherMode.Harpoon);
-
-        public bool IsWinchActive =>
-            (_winchSource != null && _winchSource.IsActive) ||
-            (IsV2VTetherAttached && _v2vMode == V2VTetherMode.Winch);
+        public bool IsHarpoonActive => _harpoonJoint != null && !_harpoonBroken;
+        public bool IsHarpoonBroken => _harpoonBroken;
+        public bool IsWinchActive => _winchJoint != null;
 
         public float HarpoonSnapNoticeTimer => _harpoonSnapNoticeTimer;
         public float NearestAnchorDistanceMeters => _nearestInRangeDistance;
@@ -138,36 +148,24 @@ namespace Blacktop.Unity.Runtime
         public Transform NearestInRangeAnchor => _nearestInRangeAnchor;
 
         public double LastHarpoonRawForceNewton =>
-            (IsV2VTetherAttached && _v2vMode == V2VTetherMode.Harpoon)
-                ? _v2vTether.LastComputedRawForceNewton
-                : (_harpoonSource != null ? _harpoonSource.LastComputedRawForceNewton : 0.0);
+            _harpoonJoint != null ? _harpoonJoint.currentForce.magnitude : 0.0;
 
         public double LastHarpoonTensionNewton =>
-            (IsV2VTetherAttached && _v2vMode == V2VTetherMode.Harpoon)
-                ? _v2vTether.LastAppliedTensionNewton
-                : (_harpoonSource != null ? _harpoonSource.LastAppliedTensionNewton : 0.0);
+            _harpoonJoint != null ? _harpoonJoint.currentForce.magnitude : 0.0;
 
         public double HarpoonBreakForceNewton => _harpoonSpec.BreakForceNewton;
 
         public double HarpoonRestLengthMeters =>
-            (IsV2VTetherAttached && _v2vMode == V2VTetherMode.Harpoon)
-                ? _v2vTether.CurrentRestLengthMeters
-                : (_harpoonSource != null ? _harpoonSource.TetherRestLengthMeters : 0.0);
+            _harpoonJoint != null ? _harpoonJoint.maxDistance : 0.0;
 
         public double WinchCurrentRestLengthMeters =>
-            (IsV2VTetherAttached && _v2vMode == V2VTetherMode.Winch)
-                ? _v2vTether.CurrentRestLengthMeters
-                : (_winchSource != null ? _winchSource.CurrentRestLengthMeters : 0.0);
+            _winchJoint != null ? _winchJoint.maxDistance : 0.0;
 
         public double WinchTargetRestLengthMeters =>
-            (IsV2VTetherAttached && _v2vMode == V2VTetherMode.Winch)
-                ? _v2vTether.TargetRestLengthMeters
-                : (_winchSource != null ? _winchSource.TargetRestLengthMeters : 0.0);
+            IsWinchActive ? WinchTargetRestLengthMetersConst : 0.0;
 
         public double LastWinchPullForceNewton =>
-            (IsV2VTetherAttached && _v2vMode == V2VTetherMode.Winch)
-                ? _v2vTether.LastAppliedTensionNewton
-                : (_winchSource != null ? _winchSource.LastAppliedPullForceNewton : 0.0);
+            _winchJoint != null ? _winchJoint.currentForce.magnitude : 0.0;
 
         public LineRenderer HarpoonLineRenderer => _harpoonLine;
         public LineRenderer WinchLineRenderer => _winchLine;
@@ -196,7 +194,8 @@ namespace Blacktop.Unity.Runtime
         private void OnDestroy()
         {
             UnsubscribeBridgeEvents();
-            UnregisterForceSources();
+            ReleaseHarpoon();
+            ReleaseWinch();
 
             if (_harpoonLineMaterial != null)
                 Destroy(_harpoonLineMaterial);
@@ -220,6 +219,25 @@ namespace Blacktop.Unity.Runtime
                 Destroy(_smokeRootObject);
         }
 
+        private void FixedUpdate()
+        {
+            if (bridge == null || bridge.Simulation == null)
+                return;
+
+            if (_winchJoint != null)
+            {
+                if (bridge.VehicleRigidbody != null)
+                    bridge.VehicleRigidbody.WakeUp();
+                if (_winchTargetBody != null)
+                    _winchTargetBody.WakeUp();
+
+                _winchJoint.maxDistance = Mathf.MoveTowards(
+                    _winchJoint.maxDistance,
+                    WinchTargetRestLengthMetersConst,
+                    WinchReelSpeedMetersPerSec * Time.fixedDeltaTime);
+            }
+        }
+
         private void Update()
         {
             if (bridge == null || bridge.Simulation == null)
@@ -235,27 +253,34 @@ namespace Blacktop.Unity.Runtime
             if (_harpoonSnapNoticeTimer > 0f)
                 _harpoonSnapNoticeTimer = Mathf.Max(0f, _harpoonSnapNoticeTimer - dt);
 
-            if (_v2vTether != null)
+            if (_harpoonWasLatched && _harpoonIsV2V &&
+                (_harpoonTargetTransform == null || !_harpoonTargetTransform.gameObject.activeInHierarchy || _harpoonTargetBody == null))
             {
-                if (_v2vTargetTransform == null || !_v2vTargetTransform.gameObject.activeInHierarchy)
-                {
-                    ReleaseV2VTether();
-                }
-                else if (_v2vTether.IsBroken && !_wasHarpoonBrokenLastFrame)
-                {
-                    _wasHarpoonBrokenLastFrame = true;
-                    _harpoonSnapNoticeTimer = 3.5f;
-                    LastStatusMessage = $"V2V TETHER SNAPPED on {ActiveV2VTargetLabel}! (> {_harpoonSpec.BreakForceNewton:F0} N)";
-                    _v2vTether.UnregisterBoth();
-                    ActiveV2VTargetLabel = string.Empty;
-                }
+                ReleaseHarpoon();
+            }
+            else if (_harpoonWasLatched && _harpoonJoint == null)
+            {
+                bool wasV2V = _harpoonIsV2V;
+                string snappedLabel = _harpoonTargetLabel;
+                _harpoonWasLatched = false;
+                _harpoonBroken = true;
+                _harpoonSnapNoticeTimer = 3.5f;
+                ClearHarpoonTargetMetadata();
+                LastStatusMessage = wasV2V && !string.IsNullOrEmpty(snappedLabel)
+                    ? $"V2V TETHER SNAPPED on {snappedLabel}! (> {HarpoonBreakForceN:F0} N)"
+                    : "HARPOON CABLE SNAPPED! (> 38,000 N)";
             }
 
-            if (_harpoonSource != null && _harpoonSource.IsBroken && !_wasHarpoonBrokenLastFrame)
+            if (_winchWasLatched && _winchIsV2V &&
+                (_winchTargetTransform == null || !_winchTargetTransform.gameObject.activeInHierarchy || _winchTargetBody == null))
             {
-                _wasHarpoonBrokenLastFrame = true;
-                _harpoonSnapNoticeTimer = 3.5f;
-                LastStatusMessage = "HARPOON CABLE SNAPPED! (> 38,000 N)";
+                ReleaseWinch();
+            }
+            else if (_winchWasLatched && _winchJoint == null)
+            {
+                _winchWasLatched = false;
+                ClearWinchTargetMetadata();
+                LastStatusMessage = "WINCH CABLE SNAPPED! (> 32,000 N)";
             }
 
             HarpoonTensionNormalized = IsHarpoonActive
@@ -351,6 +376,7 @@ namespace Blacktop.Unity.Runtime
                 caps);
 
             bridge.ApplyLiveSetup(updated);
+            bridge.PhysxVehicle?.SyncMassPropertiesFromSetup();
 
             bool allowed = caps.AllowTacticalGadgets;
             if (!allowed)
@@ -457,52 +483,53 @@ namespace Blacktop.Unity.Runtime
                 return true;
             }
 
-            VehiclePhysicalState state = bridge.Simulation.CurrentState;
-            if (worldEntities != null && worldEntities.TryFindNearestAiVehicle(
-                state.Position.ToUnity(),
-                state.Orientation.Forward.ToUnity(),
-                DefaultMaxAnchorRangeMeters,
-                out VehicleSimulation targetSim,
-                out Transform targetTransform,
-                out string targetLabel))
+            if (bridge.VehicleRigidbody == null)
             {
-                ReleaseHarpoon();
-                if (_v2vTether != null)
-                    ReleaseV2VTether();
-
-                Vector3 attachWorld = GetAttachmentWorldPosition(_harpoonSpec.LocalMountOffset);
-                Vec3 targetLocalOffset = new Vec3(0.0, 0.25, 0.0);
-                Vector3 targetWorld = targetTransform.TransformPoint(targetLocalOffset.ToUnity());
-                float v2vDist = Vector3.Distance(attachWorld, targetWorld);
-                double v2vRestLen = Mathf.Clamp(v2vDist * 0.92f, 5f, 55f);
-
-                _v2vTether = new VehicleToVehicleTetherSource(
-                    tetherId: $"v2v_harpoon_{++_v2vSequence}",
-                    sourceVehicle: bridge.Simulation,
-                    targetVehicle: targetSim,
-                    sourceLocalOffset: _harpoonSpec.LocalMountOffset,
-                    targetLocalOffset: targetLocalOffset,
-                    initialRestLengthMeters: v2vRestLen,
-                    targetRestLengthMeters: v2vRestLen,
-                    isReeling: false,
-                    reelSpeedMetersPerSec: 0.0,
-                    springStiffnessNPerM: HarpoonTetherForceSource.DefaultSpringStiffnessNPerM,
-                    dampingNSecPerM: HarpoonTetherForceSource.DefaultDampingNSecPerM,
-                    maxTensionNewton: _harpoonSpec.MaxTensionNewton,
-                    breakForceNewton: _harpoonSpec.BreakForceNewton);
-
-                _v2vTether.RegisterBoth();
-                _v2vTargetTransform = targetTransform;
-                _v2vMode = V2VTetherMode.Harpoon;
-                ActiveV2VTargetLabel = targetLabel;
-                _wasHarpoonBrokenLastFrame = false;
-                _harpoonSnapNoticeTimer = 0f;
-                LastStatusMessage = $"Harpoon V2V latched to {targetLabel} ({v2vDist:F1} m, rest {v2vRestLen:F1} m).";
-                return true;
+                LastStatusMessage = "Vehicle Rigidbody not ready.";
+                return false;
             }
 
-            if (_v2vTether != null && _v2vTether.IsBroken)
-                ReleaseV2VTether();
+            Vector3 fromWorldPos = GetVehicleWorldPosition();
+            Vector3 forwardWorld = GetVehicleWorldForward();
+            if (worldEntities != null && worldEntities.TryFindNearestAiRigidbody(
+                fromWorldPos,
+                forwardWorld,
+                DefaultMaxAnchorRangeMeters,
+                out Rigidbody targetBody,
+                out VehicleSimulation _,
+                out Transform targetTransform,
+                out string targetLabel) &&
+                targetBody != null &&
+                targetBody != bridge.VehicleRigidbody)
+            {
+                ReleaseHarpoon();
+
+                Vector3 attachWorld = GetAttachmentWorldPosition(_harpoonSpec.LocalMountOffset);
+                Vector3 targetWorld = targetBody.transform.position;
+                float v2vDist = Vector3.Distance(attachWorld, targetWorld);
+                float v2vRestLen = Mathf.Clamp(v2vDist * 0.92f, 5f, 55f);
+
+                _harpoonJoint = CreateSpringJoint(
+                    bridge.VehicleRigidbody,
+                    _harpoonSpec.LocalMountOffset.ToUnity(),
+                    targetBody,
+                    Vector3.zero,
+                    v2vRestLen,
+                    HarpoonSpringNPerM,
+                    HarpoonDamperNSecPerM,
+                    HarpoonBreakForceN);
+
+                _harpoonTargetBody = targetBody;
+                _harpoonTargetTransform = targetTransform != null ? targetTransform : targetBody.transform;
+                _harpoonStaticAnchorWorld = Vector3.zero;
+                _harpoonTargetLabel = targetLabel ?? string.Empty;
+                _harpoonIsV2V = true;
+                _harpoonWasLatched = true;
+                _harpoonBroken = false;
+                _harpoonSnapNoticeTimer = 0f;
+                LastStatusMessage = $"Harpoon V2V latched to {_harpoonTargetLabel} ({v2vDist:F1} m, rest {v2vRestLen:F1} m).";
+                return true;
+            }
 
             Transform anchor = FindBestAnchor(DefaultMaxAnchorRangeMeters);
             if (anchor == null)
@@ -511,30 +538,31 @@ namespace Blacktop.Unity.Runtime
                 return false;
             }
 
+            ReleaseHarpoon();
+
             Vector3 staticAttachWorld = GetAttachmentWorldPosition(_harpoonSpec.LocalMountOffset);
-            Vector3 anchorWorld = anchor.position + Vector3.up * AnchorAttachmentHeightOffset;
-            float dist = Vector3.Distance(staticAttachWorld, anchorWorld);
-            double restLen = Mathf.Clamp(dist * 0.92f, 6f, 55f);
+            Vector3 anchorWorldPos = anchor.position + Vector3.up * AnchorAttachmentHeightOffset;
+            float dist = Vector3.Distance(staticAttachWorld, anchorWorldPos);
+            float restLen = Mathf.Clamp(dist * 0.92f, 6f, 55f);
 
-            if (_harpoonSource == null)
-            {
-                _harpoonSource = new HarpoonTetherForceSource(
-                    _harpoonSpec,
-                    anchorWorld.ToCore(),
-                    restLen,
-                    isActive: true);
-            }
-            else
-            {
-                _harpoonSource.Reset(reactivate: true);
-                _harpoonSource.AnchorPointWorld = anchorWorld.ToCore();
-                _harpoonSource.TetherRestLengthMeters = restLen;
-            }
+            _harpoonJoint = CreateSpringJoint(
+                bridge.VehicleRigidbody,
+                _harpoonSpec.LocalMountOffset.ToUnity(),
+                null,
+                anchorWorldPos,
+                restLen,
+                HarpoonSpringNPerM,
+                HarpoonDamperNSecPerM,
+                HarpoonBreakForceN);
 
-            _harpoonAnchorTransform = anchor;
-            _wasHarpoonBrokenLastFrame = false;
+            _harpoonTargetBody = null;
+            _harpoonTargetTransform = anchor;
+            _harpoonStaticAnchorWorld = anchorWorldPos;
+            _harpoonTargetLabel = anchor.name;
+            _harpoonIsV2V = false;
+            _harpoonWasLatched = true;
+            _harpoonBroken = false;
             _harpoonSnapNoticeTimer = 0f;
-            bridge.Simulation.RegisterExternalForceSource(_harpoonSource);
             LastStatusMessage = $"Harpoon latched to {anchor.name} ({dist:F1} m, rest {restLen:F1} m).";
             return true;
         }
@@ -563,50 +591,50 @@ namespace Blacktop.Unity.Runtime
                 return true;
             }
 
-            VehiclePhysicalState state = bridge.Simulation.CurrentState;
-            if (worldEntities != null && worldEntities.TryFindNearestAiVehicle(
-                state.Position.ToUnity(),
-                state.Orientation.Forward.ToUnity(),
-                DefaultMaxAnchorRangeMeters,
-                out VehicleSimulation targetSim,
-                out Transform targetTransform,
-                out string targetLabel))
+            if (bridge.VehicleRigidbody == null)
             {
-                ReleaseWinch();
-                if (_v2vTether != null)
-                    ReleaseV2VTether();
-
-                Vector3 attachWorld = GetAttachmentWorldPosition(_winchSpec.LocalMountOffset);
-                Vec3 targetLocalOffset = new Vec3(0.0, 0.10, 0.0);
-                Vector3 targetWorld = targetTransform.TransformPoint(targetLocalOffset.ToUnity());
-                float v2vDist = Vector3.Distance(attachWorld, targetWorld);
-
-                _v2vTether = new VehicleToVehicleTetherSource(
-                    tetherId: $"v2v_winch_{++_v2vSequence}",
-                    sourceVehicle: bridge.Simulation,
-                    targetVehicle: targetSim,
-                    sourceLocalOffset: _winchSpec.LocalMountOffset,
-                    targetLocalOffset: targetLocalOffset,
-                    initialRestLengthMeters: Mathf.Max(4.0f, v2vDist),
-                    targetRestLengthMeters: 3.5,
-                    isReeling: true,
-                    reelSpeedMetersPerSec: 5.5,
-                    springStiffnessNPerM: WinchPullForceSource.DefaultSpringStiffnessNPerM,
-                    dampingNSecPerM: WinchPullForceSource.DefaultDampingNSecPerM,
-                    maxTensionNewton: _winchSpec.MaxTensionNewton,
-                    breakForceNewton: _winchSpec.BreakForceNewton > 0.0 ? _winchSpec.BreakForceNewton : 32000.0);
-
-                _v2vTether.RegisterBoth();
-                _v2vTargetTransform = targetTransform;
-                _v2vMode = V2VTetherMode.Winch;
-                ActiveV2VTargetLabel = targetLabel;
-                _wasHarpoonBrokenLastFrame = false;
-                LastStatusMessage = $"Winch V2V reeling toward {targetLabel} ({v2vDist:F1} m -> 3.5 m).";
-                return true;
+                LastStatusMessage = "Vehicle Rigidbody not ready.";
+                return false;
             }
 
-            if (_v2vTether != null && _v2vTether.IsBroken)
-                ReleaseV2VTether();
+            Vector3 fromWorldPos = GetVehicleWorldPosition();
+            Vector3 forwardWorld = GetVehicleWorldForward();
+            if (worldEntities != null && worldEntities.TryFindNearestAiRigidbody(
+                fromWorldPos,
+                forwardWorld,
+                DefaultMaxAnchorRangeMeters,
+                out Rigidbody targetBody,
+                out VehicleSimulation _,
+                out Transform targetTransform,
+                out string targetLabel) &&
+                targetBody != null &&
+                targetBody != bridge.VehicleRigidbody)
+            {
+                ReleaseWinch();
+
+                Vector3 attachWorld = GetAttachmentWorldPosition(_winchSpec.LocalMountOffset);
+                Vector3 targetWorld = targetBody.transform.position;
+                float dist = Vector3.Distance(attachWorld, targetWorld);
+
+                _winchJoint = CreateSpringJoint(
+                    bridge.VehicleRigidbody,
+                    _winchSpec.LocalMountOffset.ToUnity(),
+                    targetBody,
+                    Vector3.zero,
+                    dist,
+                    WinchSpringNPerM,
+                    WinchDamperNSecPerM,
+                    WinchBreakForceN);
+
+                _winchTargetBody = targetBody;
+                _winchTargetTransform = targetTransform != null ? targetTransform : targetBody.transform;
+                _winchStaticAnchorWorld = Vector3.zero;
+                _winchTargetLabel = targetLabel ?? string.Empty;
+                _winchIsV2V = true;
+                _winchWasLatched = true;
+                LastStatusMessage = $"Winch V2V reeling toward {_winchTargetLabel} ({dist:F1} m -> {WinchTargetRestLengthMetersConst:F1} m).";
+                return true;
+            }
 
             Transform anchor = FindBestAnchor(DefaultMaxAnchorRangeMeters);
             if (anchor == null)
@@ -615,92 +643,122 @@ namespace Blacktop.Unity.Runtime
                 return false;
             }
 
+            ReleaseWinch();
+
             Vector3 staticAttachWorld = GetAttachmentWorldPosition(_winchSpec.LocalMountOffset);
-            Vector3 anchorWorld = anchor.position + Vector3.up * AnchorAttachmentHeightOffset;
-            float dist = Vector3.Distance(staticAttachWorld, anchorWorld);
+            Vector3 anchorWorldPos = anchor.position + Vector3.up * AnchorAttachmentHeightOffset;
+            float staticDist = Vector3.Distance(staticAttachWorld, anchorWorldPos);
 
-            if (_winchSource == null)
-            {
-                _winchSource = new WinchPullForceSource(
-                    _winchSpec,
-                    anchorWorld.ToCore(),
-                    targetRestLengthMeters: 3.5,
-                    reelSpeedMetersPerSec: 5.5,
-                    initialCableLengthMeters: dist,
-                    isActive: true);
-            }
-            else
-            {
-                _winchSource.TargetAnchorWorld = anchorWorld.ToCore();
-                _winchSource.TargetRestLengthMeters = 3.5;
-                _winchSource.ReelSpeedMetersPerSec = 5.5;
-                _winchSource.ResetCableLength(dist);
-                _winchSource.IsReeling = true;
-                _winchSource.IsActive = true;
-            }
+            _winchJoint = CreateSpringJoint(
+                bridge.VehicleRigidbody,
+                _winchSpec.LocalMountOffset.ToUnity(),
+                null,
+                anchorWorldPos,
+                staticDist,
+                WinchSpringNPerM,
+                WinchDamperNSecPerM,
+                WinchBreakForceN);
 
-            _winchAnchorTransform = anchor;
-            bridge.Simulation.RegisterExternalForceSource(_winchSource);
-            LastStatusMessage = $"Winch reeling toward {anchor.name} ({dist:F1} m -> 3.5 m).";
+            _winchTargetBody = null;
+            _winchTargetTransform = anchor;
+            _winchStaticAnchorWorld = anchorWorldPos;
+            _winchTargetLabel = anchor.name;
+            _winchIsV2V = false;
+            _winchWasLatched = true;
+            LastStatusMessage = $"Winch reeling toward {anchor.name} ({staticDist:F1} m -> {WinchTargetRestLengthMetersConst:F1} m).";
             return true;
         }
 
         public void ReleaseHarpoon()
         {
-            if (_harpoonSource != null)
-            {
-                _harpoonSource.IsActive = false;
-                if (bridge != null && bridge.Simulation != null)
-                    bridge.Simulation.UnregisterExternalForceSource(_harpoonSource);
-            }
-            _harpoonAnchorTransform = null;
-            if (_v2vMode == V2VTetherMode.Harpoon)
-                ReleaseV2VTether();
+            _harpoonWasLatched = false;
+            DestroySpringJoint(ref _harpoonJoint);
+            ClearHarpoonTargetMetadata();
+            HarpoonTensionNormalized = 0f;
         }
 
         public void ReleaseWinch()
         {
-            if (_winchSource != null)
-            {
-                _winchSource.IsActive = false;
-                if (bridge != null && bridge.Simulation != null)
-                    bridge.Simulation.UnregisterExternalForceSource(_winchSource);
-            }
-            _winchAnchorTransform = null;
-            if (_v2vMode == V2VTetherMode.Winch)
-                ReleaseV2VTether();
+            _winchWasLatched = false;
+            DestroySpringJoint(ref _winchJoint);
+            ClearWinchTargetMetadata();
         }
 
         public void ReleaseAllCables()
         {
             ReleaseHarpoon();
             ReleaseWinch();
-            ReleaseV2VTether();
             LastStatusMessage = "All tether/winch cables released.";
         }
 
         public void RepairHarpoon()
         {
-            if (_harpoonSource != null)
-                _harpoonSource.Reset(reactivate: false);
-            if (_v2vMode == V2VTetherMode.Harpoon)
-                ReleaseV2VTether();
-            _wasHarpoonBrokenLastFrame = false;
+            ReleaseHarpoon();
+            _harpoonBroken = false;
             _harpoonSnapNoticeTimer = 0f;
-            _harpoonAnchorTransform = null;
             LastStatusMessage = "Harpoon launcher reloaded.";
         }
 
-        private void ReleaseV2VTether()
+        private void ClearHarpoonTargetMetadata()
         {
-            if (_v2vTether != null)
+            _harpoonTargetBody = null;
+            _harpoonTargetTransform = null;
+            _harpoonStaticAnchorWorld = Vector3.zero;
+            _harpoonTargetLabel = string.Empty;
+            _harpoonIsV2V = false;
+        }
+
+        private void ClearWinchTargetMetadata()
+        {
+            _winchTargetBody = null;
+            _winchTargetTransform = null;
+            _winchStaticAnchorWorld = Vector3.zero;
+            _winchTargetLabel = string.Empty;
+            _winchIsV2V = false;
+        }
+
+        private static SpringJoint CreateSpringJoint(
+            Rigidbody ownerBody,
+            Vector3 localAnchor,
+            Rigidbody targetBody,
+            Vector3 connectedAnchor,
+            float maxDistance,
+            float spring,
+            float damper,
+            float breakForce)
+        {
+            SpringJoint joint = ownerBody.gameObject.AddComponent<SpringJoint>();
+            joint.autoConfigureConnectedAnchor = false;
+            joint.connectedBody = targetBody;
+            joint.anchor = localAnchor;
+            joint.connectedAnchor = connectedAnchor;
+            joint.minDistance = 0f;
+            joint.maxDistance = maxDistance;
+            joint.spring = spring;
+            joint.damper = damper;
+            joint.breakForce = breakForce;
+            if (targetBody != null)
             {
-                _v2vTether.UnregisterBoth();
-                _v2vTether = null;
+                joint.enableCollision = true;
+                targetBody.WakeUp();
             }
-            _v2vTargetTransform = null;
-            _v2vMode = V2VTetherMode.None;
-            ActiveV2VTargetLabel = string.Empty;
+            ownerBody.WakeUp();
+            return joint;
+        }
+
+        private static void DestroySpringJoint(ref SpringJoint joint)
+        {
+            if (joint == null)
+                return;
+
+            joint.spring = 0f;
+            joint.damper = 0f;
+            joint.connectedBody = null;
+            if (Application.isPlaying)
+                Destroy(joint);
+            else
+                DestroyImmediate(joint);
+            joint = null;
         }
 
         public Transform FindBestAnchor(float maxRangeMeters)
@@ -708,9 +766,8 @@ namespace Blacktop.Unity.Runtime
             if (bridge == null || bridge.Simulation == null || tetherAnchors == null || tetherAnchors.Count == 0)
                 return null;
 
-            VehiclePhysicalState state = bridge.Simulation.CurrentState;
-            Vector3 carPos = state.Position.ToUnity();
-            Vector3 carForward = state.Orientation.Forward.ToUnity();
+            Vector3 carPos = GetVehicleWorldPosition();
+            Vector3 carForward = GetVehicleWorldForward();
             carForward.y = 0f;
             if (carForward.sqrMagnitude > 1e-4f)
                 carForward.Normalize();
@@ -758,13 +815,43 @@ namespace Blacktop.Unity.Runtime
             Transform best = FindBestAnchor(DefaultMaxAnchorRangeMeters);
             _nearestInRangeAnchor = best;
             if (best != null && bridge != null && bridge.Simulation != null)
-                _nearestInRangeDistance = Vector3.Distance(bridge.Simulation.CurrentState.Position.ToUnity(), best.position);
+                _nearestInRangeDistance = Vector3.Distance(GetVehicleWorldPosition(), best.position);
             else
                 _nearestInRangeDistance = float.PositiveInfinity;
         }
 
+        private Vector3 GetVehicleWorldPosition()
+        {
+            if (bridge != null && bridge.VehicleRigidbody != null)
+                return bridge.VehicleRigidbody.transform.position;
+            if (bridge != null && bridge.Simulation != null)
+                return bridge.Simulation.CurrentState.Position.ToUnity();
+            return transform.position;
+        }
+
+        private Vector3 GetVehicleWorldForward()
+        {
+            if (bridge != null && bridge.VehicleRigidbody != null)
+                return bridge.VehicleRigidbody.transform.forward;
+            if (bridge != null && bridge.Simulation != null)
+                return bridge.Simulation.CurrentState.Orientation.Forward.ToUnity();
+            return transform.forward;
+        }
+
+        private Vector3 GetVehicleWorldRight()
+        {
+            if (bridge != null && bridge.VehicleRigidbody != null)
+                return bridge.VehicleRigidbody.transform.right;
+            if (bridge != null && bridge.Simulation != null)
+                return bridge.Simulation.CurrentState.Orientation.Right.ToUnity();
+            return transform.right;
+        }
+
         private Vector3 GetAttachmentWorldPosition(Vec3 localOffset)
         {
+            if (bridge != null && bridge.VehicleRigidbody != null)
+                return bridge.VehicleRigidbody.transform.TransformPoint(localOffset.ToUnity());
+
             if (bridge != null && bridge.Simulation != null)
             {
                 VehiclePhysicalState s = bridge.Simulation.CurrentState;
@@ -997,53 +1084,60 @@ namespace Blacktop.Unity.Runtime
 
         private void UpdateCableVisuals()
         {
-            if (_harpoonLine != null)
+            UpdateSingleCableVisual(
+                _harpoonLine,
+                _harpoonLineMaterial,
+                IsHarpoonActive,
+                _harpoonSpec.LocalMountOffset,
+                _harpoonIsV2V,
+                _harpoonTargetBody,
+                _harpoonStaticAnchorWorld,
+                LastHarpoonTensionNewton,
+                _harpoonSpec.BreakForceNewton,
+                isHarpoon: true);
+
+            UpdateSingleCableVisual(
+                _winchLine,
+                _winchLineMaterial,
+                IsWinchActive,
+                _winchSpec.LocalMountOffset,
+                _winchIsV2V,
+                _winchTargetBody,
+                _winchStaticAnchorWorld,
+                LastWinchPullForceNewton,
+                _winchSpec.MaxTensionNewton,
+                isHarpoon: false);
+        }
+
+        private void UpdateSingleCableVisual(
+            LineRenderer line,
+            Material material,
+            bool isActive,
+            Vec3 localMountOffset,
+            bool isV2V,
+            Rigidbody targetBody,
+            Vector3 staticAnchorWorld,
+            double tensionNewton,
+            double referenceForceNewton,
+            bool isHarpoon)
+        {
+            if (line == null)
+                return;
+
+            if (!isActive || (isV2V && targetBody == null))
             {
-                if (IsV2VTetherAttached && _v2vMode == V2VTetherMode.Harpoon && _v2vTargetTransform != null)
-                {
-                    Vector3 start = GetAttachmentWorldPosition(_harpoonSpec.LocalMountOffset);
-                    Vector3 end = _v2vTargetTransform.TransformPoint(new Vector3(0f, 0.25f, 0f));
-                    float ratio = Mathf.Clamp01((float)(_v2vTether.LastAppliedTensionNewton / System.Math.Max(1.0, _harpoonSpec.BreakForceNewton)));
-                    Color c = EvaluateHarpoonColor(ratio);
-                    UpdateCatenaryLine(_harpoonLine, _harpoonLineMaterial, start, end, ratio, c);
-                }
-                else if (_harpoonSource != null && _harpoonSource.IsActive && !_harpoonSource.IsBroken && _harpoonAnchorTransform != null)
-                {
-                    Vector3 start = GetAttachmentWorldPosition(_harpoonSpec.LocalMountOffset);
-                    Vector3 end = _harpoonAnchorTransform.position + Vector3.up * AnchorAttachmentHeightOffset;
-                    float ratio = Mathf.Clamp01((float)(_harpoonSource.LastAppliedTensionNewton / System.Math.Max(1.0, _harpoonSpec.BreakForceNewton)));
-                    Color c = EvaluateHarpoonColor(ratio);
-                    UpdateCatenaryLine(_harpoonLine, _harpoonLineMaterial, start, end, ratio, c);
-                }
-                else
-                {
-                    _harpoonLine.enabled = false;
-                }
+                line.enabled = false;
+                return;
             }
 
-            if (_winchLine != null)
-            {
-                if (IsV2VTetherAttached && _v2vMode == V2VTetherMode.Winch && _v2vTargetTransform != null)
-                {
-                    Vector3 start = GetAttachmentWorldPosition(_winchSpec.LocalMountOffset);
-                    Vector3 end = _v2vTargetTransform.TransformPoint(new Vector3(0f, 0.10f, 0f));
-                    float ratio = Mathf.Clamp01((float)(_v2vTether.LastAppliedTensionNewton / System.Math.Max(1.0, _winchSpec.MaxTensionNewton)));
-                    Color c = Color.Lerp(new Color(0.25f, 0.95f, 0.55f), new Color(1.0f, 0.78f, 0.18f), ratio);
-                    UpdateCatenaryLine(_winchLine, _winchLineMaterial, start, end, ratio, c);
-                }
-                else if (_winchSource != null && _winchSource.IsActive && _winchAnchorTransform != null)
-                {
-                    Vector3 start = GetAttachmentWorldPosition(_winchSpec.LocalMountOffset);
-                    Vector3 end = _winchAnchorTransform.position + Vector3.up * AnchorAttachmentHeightOffset;
-                    float ratio = Mathf.Clamp01((float)(_winchSource.LastAppliedPullForceNewton / System.Math.Max(1.0, _winchSpec.MaxTensionNewton)));
-                    Color c = Color.Lerp(new Color(0.25f, 0.95f, 0.55f), new Color(1.0f, 0.78f, 0.18f), ratio);
-                    UpdateCatenaryLine(_winchLine, _winchLineMaterial, start, end, ratio, c);
-                }
-                else
-                {
-                    _winchLine.enabled = false;
-                }
-            }
+            Vector3 start = GetAttachmentWorldPosition(localMountOffset);
+            Vector3 end = isV2V ? targetBody.transform.position : staticAnchorWorld;
+            float ratio = Mathf.Clamp01((float)(tensionNewton / Math.Max(1.0, referenceForceNewton)));
+            Color color = isHarpoon
+                ? EvaluateHarpoonColor(ratio)
+                : Color.Lerp(new Color(0.25f, 0.95f, 0.55f), new Color(1.0f, 0.78f, 0.18f), ratio);
+
+            UpdateCatenaryLine(line, material, start, end, ratio, color);
         }
 
         private static Color EvaluateHarpoonColor(float ratio) =>
@@ -1078,25 +1172,21 @@ namespace Blacktop.Unity.Runtime
                 return;
 
             Transform highlightTarget = null;
-            if (IsV2VTetherAttached && _v2vTargetTransform != null)
+            if (IsHarpoonActive && _harpoonTargetTransform != null)
             {
-                highlightTarget = _v2vTargetTransform;
+                highlightTarget = _harpoonTargetTransform;
             }
-            else if (IsHarpoonActive && _harpoonAnchorTransform != null)
+            else if (IsWinchActive && _winchTargetTransform != null)
             {
-                highlightTarget = _harpoonAnchorTransform;
-            }
-            else if (IsWinchActive && _winchAnchorTransform != null)
-            {
-                highlightTarget = _winchAnchorTransform;
+                highlightTarget = _winchTargetTransform;
             }
             else if (worldEntities != null && bridge != null && bridge.Simulation != null)
             {
-                VehiclePhysicalState s = bridge.Simulation.CurrentState;
-                if (worldEntities.TryFindNearestAiVehicle(
-                    s.Position.ToUnity(),
-                    s.Orientation.Forward.ToUnity(),
+                if (worldEntities.TryFindNearestAiRigidbody(
+                    GetVehicleWorldPosition(),
+                    GetVehicleWorldForward(),
                     DefaultMaxAnchorRangeMeters,
+                    out _,
                     out _,
                     out Transform aiTransform,
                     out _))
@@ -1152,9 +1242,8 @@ namespace Blacktop.Unity.Runtime
                 return;
 
             Vector3 origin = GetAttachmentWorldPosition(_smokeSpec.LocalMountOffset);
-            VehiclePhysicalState s = bridge.Simulation.CurrentState;
-            Vector3 rearDir = -s.Orientation.Forward.ToUnity();
-            Vector3 rightDir = s.Orientation.Right.ToUnity();
+            Vector3 rearDir = -GetVehicleWorldForward();
+            Vector3 rightDir = GetVehicleWorldRight();
 
             for (int i = 0; i < count; i++)
             {
@@ -1296,18 +1385,6 @@ namespace Blacktop.Unity.Runtime
             ReleaseAllCables();
             RepairHarpoon();
             RefreshLoadoutComposition();
-        }
-
-        private void UnregisterForceSources()
-        {
-            ReleaseV2VTether();
-            if (bridge == null || bridge.Simulation == null)
-                return;
-
-            if (_harpoonSource != null)
-                bridge.Simulation.UnregisterExternalForceSource(_harpoonSource);
-            if (_winchSource != null)
-                bridge.Simulation.UnregisterExternalForceSource(_winchSource);
         }
     }
 }
