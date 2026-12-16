@@ -6,6 +6,8 @@
 - AI 에이전트 설계 계약서 (v1.5): [`docs/AGENT_SPEC.md`](./AGENT_SPEC.md)
 - Phase 2 완료 기록: [`docs/task_phase2.md`](./task_phase2.md)
 - Phase 3 로드맵: [`docs/task_phase3.md`](./task_phase3.md)
+- Phase 4 로드맵 (초안): [`docs/task_phase4.md`](./task_phase4.md)
+- Phase 5 로드맵 (초안): [`docs/task_phase5.md`](./task_phase5.md)
 - 이식 가능 오픈소스·연구 레퍼런스: [`docs/RESEARCH_OSS_AND_PAPERS.md`](./RESEARCH_OSS_AND_PAPERS.md)
 - 로컬 Unity CLI 및 실행 가이드: [`README.md`](../README.md)
 

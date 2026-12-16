@@ -103,6 +103,7 @@ namespace Blacktop.Core.Domain.Garage
 
     /// <summary>
     /// Phase 3 four-vehicle roster (T3-3): FWD entry, RWD RS-30T, AWD heist heavy, RWD track GT.
+    /// Price-band recovery scales narrowed 2026-12-16 (decision 10): 1.6/1.0/0.75/0.5 -> 1.3/1.0/0.85/0.7.
     /// [Prototype / Non-Final — WORLD-CONTENT / INS-FORMULA / PHYS-MODEL DEFERRED]
     /// </summary>
     public static class VehicleRosterCatalog
@@ -113,7 +114,7 @@ namespace Blacktop.Core.Domain.Garage
                 "proto_compact_fwd_16", "Blacktop C-16 Compact FWD Coupe",
                 DrivetrainLayout.FrontWheelDrive, VehiclePriceBand.Budget, VehicleRoleTag.EntryRelief,
                 baseValueCredits: 6000, scrapValueCredits: 900, baseRepairCostCredits: 250,
-                priceBandRecoveryScale: 1.6, gadgetPayloadKg: 60.0,
+                priceBandRecoveryScale: 1.3, gadgetPayloadKg: 60.0,
                 specFactory: PrototypeVehicleCatalog.CreateCompactFwdEntryCoupeSpec),
             new VehicleRosterEntry(
                 "proto_coupe_rwd_30t", "Blacktop RS-30T Prototype Coupe",
@@ -125,13 +126,13 @@ namespace Blacktop.Core.Domain.Garage
                 "proto_heavy_awd_45", "Blacktop H-45 Heist AWD",
                 DrivetrainLayout.AllWheelDrive, VehiclePriceBand.Premium, VehicleRoleTag.HeistHeavy,
                 baseValueCredits: 32000, scrapValueCredits: 4200, baseRepairCostCredits: 1100,
-                priceBandRecoveryScale: 0.75, gadgetPayloadKg: 220.0,
+                priceBandRecoveryScale: 0.85, gadgetPayloadKg: 220.0,
                 specFactory: PrototypeVehicleCatalog.CreateHeavyAwdHeistSuvSpec),
             new VehicleRosterEntry(
                 "proto_track_gt_rwd_50", "Blacktop GT-50 Track RWD",
                 DrivetrainLayout.RearWheelDrive, VehiclePriceBand.Exotic, VehicleRoleTag.TrackCompetitive,
                 baseValueCredits: 55000, scrapValueCredits: 7000, baseRepairCostCredits: 2000,
-                priceBandRecoveryScale: 0.5, gadgetPayloadKg: 40.0,
+                priceBandRecoveryScale: 0.7, gadgetPayloadKg: 40.0,
                 specFactory: PrototypeVehicleCatalog.CreateTrackGtRwdSpec)
         };
 

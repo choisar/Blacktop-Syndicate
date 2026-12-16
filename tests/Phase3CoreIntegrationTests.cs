@@ -94,9 +94,12 @@ namespace Blacktop.Core.Tests
             Assert.Equal(HeistMissionStatus.Completed, heist.Status);
             Assert.Equal(creditsBeforeHeist + 9000, garage.Credits);
 
-            // --- Clean driving recovery uses the roster price band (Premium 0.75), never notoriety (INS-02).
+            // --- Clean driving recovery uses the roster price band (Premium 0.85), never notoriety (INS-02).
+            // Cumulative clean distance starts at 0 here, so the first 4 km run on the recovery ramp (decision 9).
+            double startKm = risk.CleanDrivingDistanceMeters / 1000.0;
+            double rampEffectiveKm = 0.5 * (insurance.RecoveryRateMultiplierAt(startKm) + insurance.RecoveryRateMultiplierAt(startKm + 4.0)) * 4.0;
             double recovered = insurance.ApplyCleanDrivingRecovery(risk, 4000.0, VehicleRosterCatalog.ResolveRecoveryScale(car));
-            Assert.Equal(4.0 * InsuranceDomainService.DefaultBaseRecoveryPerKm * 0.75, recovered, 9);
+            Assert.Equal(rampEffectiveKm * InsuranceDomainService.DefaultBaseRecoveryPerKm * 0.85, recovered, 9);
 
             // --- Credit comparison report (R03) from two observable stints.
             TelemetryRecorder recA = new TelemetryRecorder(120.0, 4), recB = new TelemetryRecorder(120.0, 4);

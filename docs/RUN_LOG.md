@@ -4,6 +4,8 @@
 **기준선:** `main` `3fe0c95`, `dotnet test -c Release -warnaserror` = **102/102 통과** (클라우드, .NET SDK 8.0.134)  
 **종료 결과:** 실행 task 13개(R00~R12) 모두 완료, **164/164 통과** (신규 테스트 62개), 경고 0. `main` 병합 없음. PR: [#3](https://github.com/choisar/Blacktop-Syndicate/pull/3) (초안)
 
+> **2026-12-16 추가 (R13, 브랜치 `claude/project-thread-z8r63d`):** 사용자 결정 반영 — 보험·경제 규칙 수정, 비교 시뮬레이션, 문서 AGREED 기록. **179/179 통과** (+15). 상세는 아래 R13과 [`economy_sim_report.md`](./economy_sim_report.md).
+
 ## 먼저 보실 것 (5분 요약)
 
 1. **리뷰가 필요한 기존 동작 변경 3건**
@@ -32,12 +34,16 @@
 | R10 | T4-11 | ✅ | `[R10]` | 161/161 (+2) | 헤드리스 경제·보험 시뮬레이터 + 리포트 |
 | R11 | T4-10 | ✅ (축소) | `[R11]` | 164/164 (+3) | 레이스 결과 기록 세이브 누락 수정 (랭킹 없음) |
 | R12 | T4-1 | ✅ (문서) | `[R12]` | 164/164 | 네트워크 결정 메모 (3안·전송 계층·질문 5개) |
+| R13 | 결정 반영 | ✅ (core·문서) | `R13` | 179/179 (+15) | 누적 거리 회복, 하이스트 부분 보장, 악명 상한·감쇠, 체포 비용, 가격대 배율, 일 청구, 비교 보고서 |
 | — | T3-7 | ⏭ 건너뜀 | — | — | Unity 전용 (uGUI/UI Toolkit·URP 라이트·노면 오디오) |
 | — | T3-8 | ⏭ 건너뜀 | — | — | 실주행 피드백 기반 PhysX 튜닝 → PC 필요 |
 | — | T4-2~T4-9, T4-12 | ⏭ 건너뜀 | — | — | `NETWORK`·`WORLD-CONTENT`·`INS-POLICY` 등 Phase 4 결정 게이트 미결 (PR #2 초안 기준) |
 | — | T5-1~T5-12 | ⏭ 건너뜀 | — | — | Phase 4 선행 + 결정 게이트 |
 
 ## 사용자 결정 대기
+
+> **2026-12-16 결정됨 (R13에서 반영):** NETWORK(전용 서버·8인·Netcode 7.2 스파이크·무료 티어·서버 권한+타당성 검사), 하이스트 자차 부분 보장, 일 단위 청구, 누적 거리 회복, 가격대 배율 축소, 체포 비용 상향·악명 상한/감쇠, PvP 가중치 유지+회복 가속, 레이스 결과 나열만(Phase 4), Phase 4 구역 2·사업 1·안전가옥 1. 아래 목록 중 이 항목들은 **방향은 확정, 수치만 남음**.
+> **아직 남은 것:** 경찰 수치(POLICE-EDGE 단계 경계·대수 등), 출시 범위·AI 과금·물리 최종값, 그리고 R13 프로토타입 수치(하이스트 보장 비율 0.5, 게임 내 하루 길이, 유예·연체료·보관 요율).
 
 - **AI-BILLING (R03):** 유료 AI 가격·토큰 팩·LLM 공급자. 지금은 오프라인 스텁만 있고 과금 0. 결정 전까지 손대지 않음.
 - **WORLD-CONTENT (R04):** 프로토타입 맵은 400m 블록 4개 가정. 실제 맵 규모·구역 배치는 결정 필요(지금은 표기만).
@@ -61,6 +67,7 @@
 - **U-07 (R07):** 현금수송차(호위 차량 포함)·유조 트레일러 스폰, 안전가옥 위치를 실제 맵에 배치(현재 (-300, -300) 가정), 매 FixedUpdate에 `HeistTickObservation` 구성(테더 연결은 `SpringJoint` 상태, 추격 이탈은 `PursuitEncounterRuntime` 결과)해서 `MultiStageHeistRuntime.Step` 호출, HUD에 현재 단계·유지 시간 표시, Play Mode 두 미션 완주.
 - **U-08 (R08):** 실제 전송 계층 선택 후(R12 메모 참고) 호스트+더미 클라이언트 2개로 V2V 충돌·다인 경찰 배분·PvP 가중을 Play Mode에서 확인. 서버 측 PhysX 충돌은 `ReportServerObservedCollision`으로 연결.
 - **Gate (R09):** 위 U-01~U-08 반영 후 `powershell -ExecutionPolicy Bypass -File scripts/run_eval.ps1 -Label phase3-core -Recompile -PlayModeSmoke -CaptureGameView` 실행 → Stage 1~3 PASS·`consoleErrors=0` 확인. 새 core 파일의 `.meta`는 무작위 GUID로 커밋했으므로 Unity가 재생성하지 않는지도 같이 확인.
+- **U-10 (R13):** `Phase2DomainSessionController`가 아직 고정 벌금 오버로드(`HandlePlayerArrested(fact, state, fine, fee)`)와 회복 배율 1.0을 씀 → `ArrestPenaltySchedule` 오버로드, `VehicleRosterCatalog.ResolveRecoveryScale`, 게임 내 하루 경계마다 `ApplyDailyRiskDecay`·`ApplyDailyNotorietyDecay`·`InsuranceBillingService.BillGameDay` 호출, 하이스트 중 손상은 `heistSelfDamageRepairCredits`로 청구, HUD에 정책 상태(연체/실효) 표시. 컴파일 호환은 유지됨(기존 시그니처 그대로).
 - **U-09 (R12):** 고른 전송 계층으로 8대 주행 + V2V 충돌 + 테더 1쌍 측정 스파이크(대역폭, 150ms RTT·2% 손실 오차, 서버 CPU).
 
 ## Task별 상세
@@ -186,3 +193,22 @@
 - 눈여겨볼 점: Unity가 2026-11-05에 공개한 GameObject 예측(GhostObject, Unity Netcode 7.2)은 **Unity 6000.7 이상**이 필요한데 이 저장소가 정확히 `6000.7.0f1`. Unity의 Multiplay 호스팅은 2026-04-01 지원 종료.
 - 추천(결정은 사용자): 계정 경제(보험·악명)가 핵심이라 전용 서버 권한(A안) 기본, 호스트 모드는 개발용.
 - 검증 못 함: 대역폭·RTT·PhysX 발산 측정 스파이크(Unity 필요).
+
+### R13 — 2026-12-16 사용자 결정 반영 (보험·경제 규칙 + 문서)
+- 상태: ✅ 완료 (core·도구·문서) · 테스트 **179/179** (신규 15: `tests/DecidedInsuranceEconomyRulesTests.cs`), 경고 0 · Unity 스크립트 변경 없음 (PC 꺼짐, U-10으로 미룸)
+- 기준: PR #3 브랜치(`claude/project-thread-585f1t`, 미병합) 위에서 작업, PR #2(`task_phase4/5` 초안)를 병합해 게이트 표 갱신.
+- 코드 변경:
+  - **결정 9 — 누적 거리 회복:** `ApplyCleanDrivingRecovery`가 누적 무사고 거리 위의 회복률 경사(0km 25% → 10km 100%)를 적분. 구간을 잘게 나눠도 결과 동일(경로 독립). 시민 충돌로 거리 초기화되면 다음 회복이 실제로 느려짐.
+  - **결정 1 — 유지 확인:** 시민·경찰 충돌은 점수 불변, 무사고 거리만 0.
+  - **R05 검토 — 유지:** 가해자가 시민/경찰/하이스트 NPC면 PvP가 아님. 4개 역할 모두 테스트로 고정.
+  - **결정 6 — 하이스트 자차 부분 보장:** `EvaluateRepairClaim(..., heistSelfDamageRepairCredits)` 추가(기본 0이라 기존 호출 동일). 보장 비율 **0.5** `[Prototype]`, 보장분만 일반 자기부담/상한, 나머지 전액 본인 부담(`HeistUncoveredCredits`).
+  - **결정 7 — 체포 비용·악명:** `ArrestPenaltySchedule`(벌금 3,000 + 30×악명, 압류비 1,500; 이전 시뮬 1,500/800), 악명 상한 150(경찰 3단계 100보다 위), 일 12 감쇠(`ApplyDailyNotorietyDecay`).
+  - **결정 8 — PvP:** +15/+30 그대로. 기본 회복 1.5 → 2.0/km, 일 10점 시간 감쇠(`ApplyDailyRiskDecay`, 사이클 감쇠 동일 적용).
+  - **결정 10 — 가격대 배율:** 1.6/1.0/0.75/0.5 → **1.3/1.0/0.85/0.7**.
+  - **결정 11 — 일 단위 청구:** 새 `InsuranceBillingService` — 일 청구 = 견적÷7일, 보관 25%, 미납 → 연체(보장 유지, 연체금 10%/일) → 3일 초과 실효(보장 0, 신규 청구 중단) → 완납 시 복구. 같은 날 중복 청구 없음.
+  - `tools/EconomySim`: 후보 A(기존)/B/C(채택)/D, 페르소나 "20일차부터 자제" 추가, 비교표·회복 속도표 출력.
+  - **PR #3 결함 수정:** `tools/EconomySim/EconomySim.csproj`가 Unity용 `.gitignore`(`*.csproj`)에 걸려 커밋되지 않아 새로 받은 저장소에서 빌드가 깨졌음 → csproj 추가 + `.gitignore` 예외 `!/tools/*/*.csproj`.
+- 비교 결과(채택 C, 자세히는 보고서): 하이스트÷안전 수익 1.69 → 1.15, 하이스트 악명 최고 535 → 138, 체포 1회 2,300 → 약 5,300, 위험도 200에서 GT-50 Extreme 탈출 7일 → 3일. 계속 공격하는 PvP는 여전히 Extreme(가중치 유지 결정대로).
+- 문서: `AGENT_SPEC.md`(HEIST-01·POLICE-01·INS-01/02·이벤트 표·§5 레지스트리에 AGREED 2026-12-16 표기, 수치는 DEFERRED 유지), `NETWORK_DECISION_MEMO.md` §0 결정 결과, `task_phase4.md`/`task_phase5.md` 게이트 표, `economy_sim_report.md` 전면 갱신.
+- 하지 않은 것: 보험 정책 상태(연체·실효)의 세이브 저장, Unity 연결(U-10), 경찰 수치(미결정).
+
