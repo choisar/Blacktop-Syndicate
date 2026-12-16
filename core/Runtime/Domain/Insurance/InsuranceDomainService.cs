@@ -165,16 +165,21 @@ namespace Blacktop.Core.Domain.Insurance
         public MechanicalSubsystem? NeglectExcludedSubsystem { get; }
         public string ExclusionReason { get; }
 
+        /// <summary>Share of heist self-damage the insurer refused under the partial heist coverage ratio (paid by the driver).</summary>
+        public double HeistUncoveredCredits { get; }
+
         public CoverageClaimResult(
             double coveredRepairCredits,
             double driverOutOfPocketCredits,
             MechanicalSubsystem? neglectExcludedSubsystem,
-            string exclusionReason)
+            string exclusionReason,
+            double heistUncoveredCredits = 0.0)
         {
             CoveredRepairCredits = System.Math.Max(0.0, coveredRepairCredits);
             DriverOutOfPocketCredits = System.Math.Max(0.0, driverOutOfPocketCredits);
             NeglectExcludedSubsystem = neglectExcludedSubsystem;
             ExclusionReason = exclusionReason ?? string.Empty;
+            HeistUncoveredCredits = System.Math.Max(0.0, heistUncoveredCredits);
         }
     }
 
@@ -190,11 +195,36 @@ namespace Blacktop.Core.Domain.Insurance
         // [Prototype / Non-Final — INS-FORMULA DEFERRED]
         public const double DefaultAggravatedDisruptionMultiplier = 2.0;
 
-        // [Prototype / Non-Final — INS-FORMULA DEFERRED]
-        public const double DefaultBaseRecoveryPerKm = 1.5;
+        // [Prototype / Non-Final — INS-FORMULA DEFERRED] Raised 1.5 -> 2.0 on 2026-12-16 (decision 8: faster recovery, weights kept).
+        public const double DefaultBaseRecoveryPerKm = 2.0;
 
         // [Prototype / Non-Final — INS-FORMULA DEFERRED]
         public const double DefaultCycleRecoveryDamping = 0.35;
+
+        /// <summary>
+        /// Recovery-rate multiplier at 0 km of cumulative clean driving. The rate ramps linearly to 1.0 at
+        /// <see cref="DefaultRecoveryRampKm"/>, so a reset of <see cref="InsuranceRiskState.CleanDrivingDistanceMeters"/>
+        /// (any civilian/PvP crash) really slows the next stretch of recovery (decision 9, 2026-12-16).
+        /// [Prototype / Non-Final — INS-FORMULA DEFERRED]
+        /// </summary>
+        public const double DefaultRecoveryRampFloor = 0.25;
+
+        // [Prototype / Non-Final — INS-FORMULA DEFERRED]
+        public const double DefaultRecoveryRampKm = 10.0;
+
+        /// <summary>
+        /// Time-based risk decay per in-game day, independent of distance (decision 8, 2026-12-16), so aggressive
+        /// players can leave Extreme without changing the +15/+30 weights. Does not count as clean distance.
+        /// [Prototype / Non-Final — INS-FORMULA DEFERRED]
+        /// </summary>
+        public const double DefaultDailyRiskDecayPoints = 10.0;
+
+        /// <summary>
+        /// Share of self-vehicle damage taken during a heist that the insurer covers (decision 6, 2026-12-16: partial
+        /// coverage; ratio not decided). The covered share then goes through the normal copay/deductible.
+        /// [Prototype / Non-Final — INS-POLICY DEFERRED]
+        /// </summary>
+        public const double DefaultHeistSelfDamageCoverageRatio = 0.5;
 
         // [Prototype / Non-Final — INS-FORMULA DEFERRED]
         private const double StandardTierThreshold = 15.0;
@@ -206,12 +236,20 @@ namespace Blacktop.Core.Domain.Insurance
         private readonly double _aggravatedDisruptionMultiplier;
         private readonly double _baseRecoveryPerKm;
         private readonly double _cycleRecoveryDamping;
+        private readonly double _recoveryRampFloor;
+        private readonly double _recoveryRampKm;
+        private readonly double _dailyRiskDecayPoints;
+        private readonly double _heistSelfDamageCoverageRatio;
 
         public InsuranceDomainService(
             double pvpHarmRiskDelta = DefaultPvpHarmRiskDelta,
             double aggravatedDisruptionMultiplier = DefaultAggravatedDisruptionMultiplier,
             double baseRecoveryPerKm = DefaultBaseRecoveryPerKm,
-            double cycleRecoveryDamping = DefaultCycleRecoveryDamping)
+            double cycleRecoveryDamping = DefaultCycleRecoveryDamping,
+            double recoveryRampFloor = DefaultRecoveryRampFloor,
+            double recoveryRampKm = DefaultRecoveryRampKm,
+            double dailyRiskDecayPoints = DefaultDailyRiskDecayPoints,
+            double heistSelfDamageCoverageRatio = DefaultHeistSelfDamageCoverageRatio)
         {
             if (pvpHarmRiskDelta <= 0.0)
                 throw new ArgumentOutOfRangeException(nameof(pvpHarmRiskDelta), "PvP harm risk delta must be positive.");
@@ -221,7 +259,19 @@ namespace Blacktop.Core.Domain.Insurance
                 throw new ArgumentOutOfRangeException(nameof(baseRecoveryPerKm), "Base recovery per km must be positive.");
             if (cycleRecoveryDamping < 0.0)
                 throw new ArgumentOutOfRangeException(nameof(cycleRecoveryDamping), "Cycle recovery damping cannot be negative.");
+            if (recoveryRampFloor <= 0.0 || recoveryRampFloor > 1.0)
+                throw new ArgumentOutOfRangeException(nameof(recoveryRampFloor), "Recovery ramp floor must be in (0, 1].");
+            if (recoveryRampKm < 0.0)
+                throw new ArgumentOutOfRangeException(nameof(recoveryRampKm), "Recovery ramp distance cannot be negative.");
+            if (dailyRiskDecayPoints < 0.0)
+                throw new ArgumentOutOfRangeException(nameof(dailyRiskDecayPoints), "Daily risk decay cannot be negative.");
+            if (heistSelfDamageCoverageRatio < 0.0 || heistSelfDamageCoverageRatio > 1.0)
+                throw new ArgumentOutOfRangeException(nameof(heistSelfDamageCoverageRatio), "Heist coverage ratio must be in [0, 1].");
 
+            _recoveryRampFloor = recoveryRampFloor;
+            _recoveryRampKm = recoveryRampKm;
+            _dailyRiskDecayPoints = dailyRiskDecayPoints;
+            _heistSelfDamageCoverageRatio = heistSelfDamageCoverageRatio;
             _pvpHarmRiskDelta = pvpHarmRiskDelta;
             _aggravatedDisruptionMultiplier = aggravatedDisruptionMultiplier;
             _baseRecoveryPerKm = baseRecoveryPerKm;
@@ -305,15 +355,68 @@ namespace Blacktop.Core.Domain.Insurance
             if (cleanDistanceMeters == 0.0)
                 return 0.0;
 
+            double startKm = accountRisk.CleanDrivingDistanceMeters / 1000.0;
             accountRisk.CleanDrivingDistanceMeters += cleanDistanceMeters;
 
             if (accountRisk.InsuranceRiskScore <= 0.0 || vehiclePriceBandRecoveryScale == 0.0)
                 return 0.0;
 
-            double distanceKm = cleanDistanceMeters / 1000.0;
+            // Decision 9 (2026-12-16): recovery depends on the CUMULATIVE clean distance, so a crash reset
+            // (civilian bump or PvP) drops the rate back to the ramp floor.
+            double effectiveKm = IntegrateRecoveryRamp(startKm, startKm + cleanDistanceMeters / 1000.0);
             double cycleDampening = 1.0 + (_cycleRecoveryDamping * accountRisk.RiskCycleCount);
-            double rawReduction = (distanceKm * _baseRecoveryPerKm * vehiclePriceBandRecoveryScale) / cycleDampening;
+            double rawReduction = (effectiveKm * _baseRecoveryPerKm * vehiclePriceBandRecoveryScale) / cycleDampening;
 
+            return ReduceRiskScore(accountRisk, rawReduction);
+        }
+
+        /// <summary>
+        /// Time-based risk decay for <paramref name="elapsedGameDays"/> in-game days (decision 8). Uses the same
+        /// cycle damping as distance recovery and never touches clean distance or street_notoriety.
+        /// </summary>
+        public double ApplyDailyRiskDecay(InsuranceRiskState accountRisk, double elapsedGameDays = 1.0)
+        {
+            if (accountRisk == null)
+                throw new ArgumentNullException(nameof(accountRisk));
+            if (elapsedGameDays < 0.0)
+                throw new ArgumentOutOfRangeException(nameof(elapsedGameDays), "Elapsed game days cannot be negative.");
+
+            if (elapsedGameDays == 0.0 || _dailyRiskDecayPoints == 0.0 || accountRisk.InsuranceRiskScore <= 0.0)
+                return 0.0;
+
+            double cycleDampening = 1.0 + (_cycleRecoveryDamping * accountRisk.RiskCycleCount);
+            return ReduceRiskScore(accountRisk, _dailyRiskDecayPoints * elapsedGameDays / cycleDampening);
+        }
+
+        /// <summary>Recovery multiplier at a given cumulative clean distance (km).</summary>
+        public double RecoveryRateMultiplierAt(double cumulativeCleanKm)
+        {
+            if (_recoveryRampKm <= 0.0 || cumulativeCleanKm >= _recoveryRampKm)
+                return 1.0;
+            double x = System.Math.Max(0.0, cumulativeCleanKm);
+            return _recoveryRampFloor + (1.0 - _recoveryRampFloor) * (x / _recoveryRampKm);
+        }
+
+        private double IntegrateRecoveryRamp(double fromKm, double toKm)
+        {
+            if (_recoveryRampKm <= 0.0)
+                return toKm - fromKm;
+
+            double total = 0.0;
+            double rampEnd = System.Math.Min(toKm, _recoveryRampKm);
+            if (fromKm < rampEnd)
+            {
+                // Trapezoid over the linear part of the ramp.
+                total += 0.5 * (RecoveryRateMultiplierAt(fromKm) + RecoveryRateMultiplierAt(rampEnd)) * (rampEnd - fromKm);
+            }
+            double flatStart = System.Math.Max(fromKm, _recoveryRampKm);
+            if (toKm > flatStart)
+                total += toKm - flatStart;
+            return total;
+        }
+
+        private static double ReduceRiskScore(InsuranceRiskState accountRisk, double rawReduction)
+        {
             double previousScore = accountRisk.InsuranceRiskScore;
             double nextScore = System.Math.Max(0.0, previousScore - rawReduction);
             double appliedReduction = previousScore - nextScore;
@@ -329,6 +432,13 @@ namespace Blacktop.Core.Domain.Insurance
 
             return appliedReduction;
         }
+
+        /// <summary>
+        /// Insurance term length that <see cref="VehicleInsuranceQuote.PremiumCredits"/> refers to. Billing is per in-game
+        /// day (decision 11, 2026-12-16), so the daily bill is PremiumCredits / this value.
+        /// [Prototype / Non-Final — INS-POLICY DEFERRED]
+        /// </summary>
+        public const int PremiumTermGameDays = 7;
 
         /// <summary>
         /// Derives per-vehicle absolute premium and deductible cap from vehicle economics and account RiskTier (INS-01).
@@ -365,7 +475,8 @@ namespace Blacktop.Core.Domain.Insurance
             IReadOnlyList<MechanicalWarningRecord> activeWarnings,
             IReadOnlyList<MechanicalFailureFact> failureFacts,
             double externalCollisionRepairCredits,
-            double mechanicalSubsystemRepairCredits)
+            double mechanicalSubsystemRepairCredits,
+            double heistSelfDamageRepairCredits = 0.0)
         {
             if (accountRisk == null)
                 throw new ArgumentNullException(nameof(accountRisk));
@@ -379,6 +490,8 @@ namespace Blacktop.Core.Domain.Insurance
                 throw new ArgumentOutOfRangeException(nameof(externalCollisionRepairCredits), "External collision repair credits cannot be negative.");
             if (mechanicalSubsystemRepairCredits < 0.0)
                 throw new ArgumentOutOfRangeException(nameof(mechanicalSubsystemRepairCredits), "Mechanical subsystem repair credits cannot be negative.");
+            if (heistSelfDamageRepairCredits < 0.0)
+                throw new ArgumentOutOfRangeException(nameof(heistSelfDamageRepairCredits), "Heist self-damage repair credits cannot be negative.");
 
             VehicleInsuranceQuote quote = ComputeVehicleQuote(accountRisk, vehicleBaseValueCredits);
             (_, _, double copayFraction) = GetTierRates(accountRisk.RiskTier);
@@ -427,16 +540,23 @@ namespace Blacktop.Core.Domain.Insurance
                 eligibleRepairCredits += mechanicalSubsystemRepairCredits;
             }
 
+            // Decision 6 (2026-12-16): heist self-damage is only partially covered. The covered share joins the normal
+            // copay/deductible pool; the rest is paid by the driver outright. [Prototype / Non-Final — INS-POLICY DEFERRED]
+            double heistCoveredShare = heistSelfDamageRepairCredits * _heistSelfDamageCoverageRatio;
+            double heistUncovered = heistSelfDamageRepairCredits - heistCoveredShare;
+            eligibleRepairCredits += heistCoveredShare;
+
             double coveredOutOfPocket = System.Math.Min(eligibleRepairCredits * copayFraction, quote.DeductibleCapCredits);
             coveredOutOfPocket = System.Math.Min(coveredOutOfPocket, eligibleRepairCredits);
             double coveredRepairCredits = eligibleRepairCredits - coveredOutOfPocket;
-            double totalDriverOutOfPocket = coveredOutOfPocket + excludedMechanicalCredits;
+            double totalDriverOutOfPocket = coveredOutOfPocket + excludedMechanicalCredits + heistUncovered;
 
             return new CoverageClaimResult(
                 coveredRepairCredits: coveredRepairCredits,
                 driverOutOfPocketCredits: totalDriverOutOfPocket,
                 neglectExcludedSubsystem: excludedSubsystem,
-                exclusionReason: exclusionReason);
+                exclusionReason: exclusionReason,
+                heistUncoveredCredits: heistUncovered);
         }
 
         private static void AddRiskScore(InsuranceRiskState accountRisk, double delta)

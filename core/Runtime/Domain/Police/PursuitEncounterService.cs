@@ -81,15 +81,37 @@ namespace Blacktop.Core.Domain.Police
         // [Prototype / Non-Final — POLICE-EDGE DEFERRED]
         public const double DefaultArrestNotorietyLoss = 15.0;
 
+        /// <summary>
+        /// Upper bound on street_notoriety (decision 7, 2026-12-16: add cap/decay). Kept above the tier-3 police
+        /// threshold (100) so the top response tier stays reachable. [Prototype / Non-Final — POLICE-EDGE DEFERRED]
+        /// </summary>
+        public const double DefaultStreetNotorietyCap = 150.0;
+
+        /// <summary>
+        /// street_notoriety lost per in-game day without an escape (decision 7). [Prototype / Non-Final — POLICE-EDGE DEFERRED]
+        /// </summary>
+        public const double DefaultNotorietyDecayPerGameDay = 12.0;
+
         private const double NotorietyDifferenceEpsilon = 1e-9;
 
         private readonly double _escapeNotorietyGain;
         private readonly double _arrestNotorietyLoss;
+        private readonly double _notorietyCap;
+        private readonly double _notorietyDecayPerGameDay;
 
         public PursuitEncounterService(
             double escapeNotorietyGain = DefaultEscapeNotorietyGain,
-            double arrestNotorietyLoss = DefaultArrestNotorietyLoss)
+            double arrestNotorietyLoss = DefaultArrestNotorietyLoss,
+            double notorietyCap = DefaultStreetNotorietyCap,
+            double notorietyDecayPerGameDay = DefaultNotorietyDecayPerGameDay)
         {
+            if (notorietyCap <= 0.0)
+                throw new ArgumentOutOfRangeException(nameof(notorietyCap), "Notoriety cap must be positive.");
+            if (notorietyDecayPerGameDay < 0.0)
+                throw new ArgumentOutOfRangeException(nameof(notorietyDecayPerGameDay), "Notoriety decay cannot be negative.");
+            _notorietyCap = notorietyCap;
+            _notorietyDecayPerGameDay = notorietyDecayPerGameDay;
+
             if (escapeNotorietyGain <= 0.0)
                 throw new ArgumentOutOfRangeException(nameof(escapeNotorietyGain), "Escape notoriety gain must be positive.");
             if (arrestNotorietyLoss <= 0.0)
@@ -172,8 +194,44 @@ namespace Blacktop.Core.Domain.Police
             if (!string.Equals(fact.DriverId, driverState.DriverId, StringComparison.Ordinal))
                 throw new ArgumentException("Fact DriverId does not match target StreetNotorietyState.", nameof(driverState));
 
-            driverState.StreetNotoriety += _escapeNotorietyGain;
+            driverState.StreetNotoriety = System.Math.Min(_notorietyCap, driverState.StreetNotoriety + _escapeNotorietyGain);
             driverState.TotalEscapes += 1;
+        }
+
+        /// <summary>
+        /// Decays street_notoriety by elapsed in-game days (decision 7). Never touches insurance risk (POLICE-01 isolation).
+        /// Returns the amount removed.
+        /// </summary>
+        public double ApplyDailyNotorietyDecay(StreetNotorietyState driverState, double elapsedGameDays = 1.0)
+        {
+            if (driverState == null)
+                throw new ArgumentNullException(nameof(driverState));
+            if (elapsedGameDays < 0.0)
+                throw new ArgumentOutOfRangeException(nameof(elapsedGameDays), "Elapsed game days cannot be negative.");
+
+            double before = driverState.StreetNotoriety;
+            double after = System.Math.Max(0.0, before - _notorietyDecayPerGameDay * elapsedGameDays);
+            driverState.StreetNotoriety = after;
+            return before - after;
+        }
+
+        /// <summary>
+        /// Arrest using the prototype <see cref="ArrestPenaltySchedule"/>: fine/impound fee scale with notoriety at the
+        /// moment of arrest (evaluated before the arrest notoriety drop). Returns the penalty that was recorded.
+        /// </summary>
+        public ArrestPenalty HandlePlayerArrested(
+            PlayerArrestedFact fact,
+            StreetNotorietyState driverState,
+            ArrestPenaltySchedule schedule)
+        {
+            if (schedule == null)
+                throw new ArgumentNullException(nameof(schedule));
+            if (driverState == null)
+                throw new ArgumentNullException(nameof(driverState));
+
+            ArrestPenalty penalty = schedule.Compute(driverState.StreetNotoriety);
+            HandlePlayerArrested(fact, driverState, penalty.LegalFineCredits, penalty.ImpoundReleaseFeeCredits);
+            return penalty;
         }
 
         /// <summary>
@@ -255,6 +313,60 @@ namespace Blacktop.Core.Domain.Police
 
             // [Prototype / Non-Final — POLICE-EDGE DEFERRED]
             return string.CompareOrdinal(left.DriverId, right.DriverId);
+        }
+    }
+
+    public readonly struct ArrestPenalty
+    {
+        public int LegalFineCredits { get; }
+        public int ImpoundReleaseFeeCredits { get; }
+        public int TotalCredits => LegalFineCredits + ImpoundReleaseFeeCredits;
+
+        public ArrestPenalty(int legalFineCredits, int impoundReleaseFeeCredits)
+        {
+            LegalFineCredits = System.Math.Max(0, legalFineCredits);
+            ImpoundReleaseFeeCredits = System.Math.Max(0, impoundReleaseFeeCredits);
+        }
+    }
+
+    /// <summary>
+    /// Arrest cost schedule (decision 7, 2026-12-16: raise arrest cost/fines). Fine = base + perPoint × notoriety;
+    /// impound release fee is flat. Values chosen from the EconomySim comparison (docs/economy_sim_report.md).
+    /// [Prototype / Non-Final — WORLD-CONTENT / POLICE-EDGE DEFERRED]
+    /// </summary>
+    public sealed class ArrestPenaltySchedule
+    {
+        // [Prototype / Non-Final — WORLD-CONTENT DEFERRED] Previous sim assumption: 1,500 fine + 800 impound.
+        public const int DefaultBaseLegalFineCredits = 3000;
+        public const double DefaultFinePerNotorietyPoint = 30.0;
+        public const int DefaultImpoundReleaseFeeCredits = 1500;
+
+        public int BaseLegalFineCredits { get; }
+        public double FinePerNotorietyPoint { get; }
+        public int ImpoundReleaseFeeCredits { get; }
+
+        public ArrestPenaltySchedule(
+            int baseLegalFineCredits = DefaultBaseLegalFineCredits,
+            double finePerNotorietyPoint = DefaultFinePerNotorietyPoint,
+            int impoundReleaseFeeCredits = DefaultImpoundReleaseFeeCredits)
+        {
+            if (baseLegalFineCredits < 0)
+                throw new ArgumentOutOfRangeException(nameof(baseLegalFineCredits));
+            if (finePerNotorietyPoint < 0.0)
+                throw new ArgumentOutOfRangeException(nameof(finePerNotorietyPoint));
+            if (impoundReleaseFeeCredits < 0)
+                throw new ArgumentOutOfRangeException(nameof(impoundReleaseFeeCredits));
+
+            BaseLegalFineCredits = baseLegalFineCredits;
+            FinePerNotorietyPoint = finePerNotorietyPoint;
+            ImpoundReleaseFeeCredits = impoundReleaseFeeCredits;
+        }
+
+        public ArrestPenalty Compute(double streetNotoriety)
+        {
+            double n = System.Math.Max(0.0, streetNotoriety);
+            int fine = checked(BaseLegalFineCredits + (int)System.Math.Round(FinePerNotorietyPoint * n));
+            return new ArrestPenalty(fine, ImpoundReleaseFeeCredits);
         }
     }
 }

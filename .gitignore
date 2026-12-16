@@ -171,4 +171,5 @@ crashlytics-build.properties
 !/BlacktopSyndicate.sln
 !/core/*.csproj
 !/tests/*.csproj
+!/tools/*/*.csproj
 
