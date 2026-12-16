@@ -79,11 +79,12 @@ status_vocabulary: AGREED | DIRECTION | DEFERRED | PROPOSED
 - Vehicle-centric criminal missions (e.g., fuel tanker or armored truck hijacking) executed via driving skill and tactical vehicle gadgets without on-foot gunfights, running under `STREET_ACTION`.
 - Police pursuit outcomes during/after heists update `street_notoriety` **individually per driver** under `POLICE-01`.
 - Collisions/attacks against **heist target/escort NPCs** do NOT increase `insurance_risk_score`; deliberate attacks against uninvolved bystander players DO increase `insurance_risk_score`.
-- Self-vehicle damage insurance coverage policy during heists remains `DEFERRED`.
+- Self-vehicle damage during heists is **partially covered** by insurance (`AGREED` 2026-12-16, user decision). The coverage ratio remains `DEFERRED` (prototype `0.5`, `InsuranceDomainService.DefaultHeistSelfDamageCoverageRatio`).
 
 ### POLICE-01: street notoriety & pursuit termination priority
 - `street_notoriety` increases ONLY when police officially abandon pursuit of that driver (`PursuitAbandoned`); line-of-sight loss alone is insufficient.
 - `street_notoriety` decreases upon arrest (`PlayerArrested`).
+- `street_notoriety` has an upper cap and decays per in-game day; arrest fines/impound fees are raised (`AGREED` direction 2026-12-16, user decision). Cap, decay rate and fine amounts remain `DEFERRED` (prototype: cap `150`, `12`/day, fine `3,000 + 30 × notoriety`, impound `1,500`).
 - Escape, arrest, and `street_notoriety` updates are evaluated **independently per individual driver** across open world, illegal races, and heists.
 - **Pursuit Wreck/Disablement Priority:** If an actively pursued vehicle becomes inoperable or destroyed **within police capture/containment range**, **`PlayerArrested` takes priority** over hospital respawn (applying notoriety decrease, legal fine, and impound release fee in addition to separate vehicle repair costs) so players cannot suicide-crash to evade arrest. Exact capture radius/far-wreck thresholds remain `DEFERRED`.
 
@@ -99,12 +100,13 @@ status_vocabulary: AGREED | DIRECTION | DEFERRED | PROPOSED
 ### INS-01: PvP-focused account risk scope and pricing
 - `insurance_risk_score` and `insurance_risk_tier` are **ACCOUNT-WIDE**.
 - Each owned vehicle has its own absolute premium and deductible cap derived from vehicle economics and account `insurance_risk_tier`.
-- **Harm Target Scope:** `insurance_risk_score` increases on **deliberate harm against other players** (open-world PvP attacks, or race/heist participants deliberately attacking uninvolved bystander players) and **aggravated deliberate nonparticipant disruption of illegal races**. Collisions with civilian NPC traffic or police belong to repair/pursuit consequences and do NOT directly increase `insurance_risk_score` (though crashes may interrupt clean-driving recovery mileage).
-- Premium billing schedule (real vs game date) and low-mileage discount/refund brackets remain `DEFERRED`.
+- **Harm Target Scope:** `insurance_risk_score` increases on **deliberate harm against other players** (open-world PvP attacks, or race/heist participants deliberately attacking uninvolved bystander players) and **aggravated deliberate nonparticipant disruption of illegal races**. Collisions with civilian NPC traffic or police belong to repair/pursuit consequences and do NOT directly increase `insurance_risk_score` (though crashes may interrupt clean-driving recovery mileage). Civilian/police collisions **reset the clean-driving distance** and never raise the score (`AGREED` 2026-12-16, user decision: "defensive driving failure").
+- Premiums are billed **per in-game day** (`AGREED` 2026-12-16, user decision), including non-payment handling and storage insurance; grace period, late fee, storage rate, in-game day length and low-mileage discount/refund brackets remain `DEFERRED` (prototype values in `InsuranceBillingService`).
+- Deliberate PvP weights stay `+15` (PvP harm) / `+30` (aggravated race disruption); recovery is made faster and/or time decay is added so reformed aggressive players can leave `Extreme` (`AGREED` direction 2026-12-16). Exact recovery/decay values remain `DEFERRED`.
 - Insurance score/tier never modifies any race ranking.
 
 ### INS-02: recovery and structured causal warning exclusion
-- Clean driving reduces `insurance_risk_score`, scaled by vehicle price band (cheap-car recovery strategy is permitted).
+- Clean driving reduces `insurance_risk_score`, scaled by vehicle price band (cheap-car recovery strategy is permitted). Recovery uses the **cumulative** clean-driving distance, so a reset really slows recovery (`AGREED` 2026-12-16). The price-band multiplier spread is **narrowed** from `1.6/1.0/0.75/0.5` (`AGREED` direction 2026-12-16; prototype `1.3/1.0/0.85/0.7`, values `DEFERRED`).
 - Repeated rise/fall cycles of **insurance-specific** risk may slow future recovery; exact formula/coefficients `DEFERRED`. Never input `street_notoriety` into insurance recovery.
 - **Structured Causal Engineering Warning Exclusion:** Conversational NPC/AI text never directly determines insurance coverage. Coverage exclusion for mechanical neglect applies ONLY when a structured **`MechanicalWarningRecord(SubsystemId, FailureMode)`** causally matches a **`MechanicalFailureFact(SubsystemId, FailureCause)`** on that subsystem—covering both **ignored pre-departure garage warnings** and **sustained high load (e.g., full throttle/Nitrous) after a critical in-drive subsystem warning**. Unrelated external collision damage on the same vehicle is evaluated independently.
 - Legal arrest fines and impound release fees are separate from repair coverage.
@@ -171,8 +173,8 @@ Runtime Flow:
 | Deliberate attack on uninvolved player (Open World, or bystander during Race/Heist) | No direct change | Increase | No direct change |
 | Deliberate illegal-race disruption by nonparticipant player | No direct change | **Aggravated increase** | No result correction |
 | Illegal-race participant-vs-participant racing collision | No direct change | Distinguished from PvP aggression | Physical race consequences |
-| Heist target/escort NPC collision or takedown | No direct change (pursuit separate) | No increase (self-damage coverage TBD) | No direct change |
-| Civilian NPC traffic collision | No direct change (may trigger police) | No direct increase (affects clean-driving streak) | Physical consequences |
+| Heist target/escort NPC collision or takedown | No direct change (pursuit separate) | No increase (self-damage partially covered, ratio `DEFERRED`) | No direct change |
+| Civilian NPC traffic collision | No direct change (may trigger police) | No direct increase (resets clean-driving distance) | Physical consequences |
 | Clean driving | No change | Eligible for price-band-scaled recovery | No change |
 | Mechanical failure matching active `MechanicalWarningRecord(Subsystem, Mode)` | No change | **That subsystem excluded from coverage** (unrelated crash parts still evaluated separately) | Physical consequences |
 | Low-tier PvE clears while operable owned vehicles == 0 | No change | No change | Free loaner car usable; awards `ReliefGrant` basic car (`0` scrap/resale) |
@@ -182,14 +184,14 @@ Runtime Flow:
 ## 5. Deferred decision registry
 
 - `PRODUCTION-ENGINE`: **AGREED (`Unity 6`)** — locked on `arch/unity-physx-hybrid` (v1.5) to leverage Unity PhysX `Rigidbody`, `OnCollisionEnter`, `SpringJoint`, and `Rigidbody` debris while retaining Pure C# `core/` domain/telemetry/rules.
-- `INS-FORMULA`: Risk accumulation weights, rise/fall cycle recovery penalty equation, time decay, price-band multipliers, tier thresholds.
-- `INS-POLICY`: Real-world vs game-world billing dates, low-mileage brackets, mode-by-mode coverage tables (including heist self-damage), absolute premiums/deductibles, storage insurance, nonpayment.
-- `RACE-RANK`: Official and illegal race ranking algorithms (**MMR/Elo NOT agreed**), official `safety_rating` formula.
+- `INS-FORMULA`: Rise/fall cycle recovery penalty equation, exact time-decay and recovery values, final price-band multiplier values, tier thresholds. *(AGREED 2026-12-16: PvP weights `+15/+30` kept; faster recovery/time decay added; recovery uses cumulative clean distance; price-band spread narrowed; civilian collisions reset distance only.)*
+- `INS-POLICY`: Low-mileage brackets, mode-by-mode coverage tables, heist self-damage coverage **ratio**, absolute premiums/deductibles, grace/late-fee/storage values, in-game day length. *(AGREED 2026-12-16: billing per in-game day; heist self-damage partially covered.)*
+- `RACE-RANK`: Official and illegal race ranking algorithms (**MMR/Elo NOT agreed**), official `safety_rating` formula. *(AGREED 2026-12-16 for Phase 4: race results/lap times are listed only, no ranking.)*
 - `PHYS-MODEL`: Final automotive dynamics equations, tire curves, exact `COMPETITIVE` vs `STREET_ACTION` production multipliers, finalized `PlayerObservableTelemetryBundle` schema & sampling rate.
-- `POLICE-EDGE`: Equal-notoriety tie-breaking, `P < N` allocation, spatial encounter merge/split radius, police capture radius on wreck, search/cooldown timers.
+- `POLICE-EDGE`: Equal-notoriety tie-breaking, `P < N` allocation, spatial encounter merge/split radius, police capture radius on wreck, search/cooldown timers, notoriety cap/decay values and fine amounts. *(AGREED 2026-12-16: notoriety cap + decay exist; arrest fines/impound fees raised.)*
 - `ABUSE-DETECTION`: Pre-impact kinematic window duration, `ICollisionIntentEvaluator` formulas/thresholds, repeated/organized disruption detection.
-- `NETWORK`: Concurrent player targets, server authority/sync topology, anti-cheat.
-- `WORLD-CONTENT`: Map scale, districts, businesses, full heist mission scripts, vehicle roster, tuning part catalog.
+- `NETWORK`: Validity-check thresholds, final production transport after the spike, paid hosting provider. *(AGREED 2026-12-16: **dedicated server authority**; **8 players per session**; **Unity Netcode 7.2** (GhostObject) for the transport spike; start on **free-tier hosting**; anti-cheat = server authority + server-side input/speed/teleport validity checks. See `docs/NETWORK_DECISION_MEMO.md`.)*
+- `WORLD-CONTENT`: Release map scale, full heist mission scripts, final vehicle roster, tuning part catalog, reward amounts. *(AGREED 2026-12-16 for Phase 4: add **2 districts**, **1 business type**, **1 safehouse property type**.)*
 - `AI-BILLING`: Paid AI credit/token pack sizing, API-token mapping, pricing.
 
 ---

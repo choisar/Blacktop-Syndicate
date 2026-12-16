@@ -250,6 +250,8 @@ namespace Blacktop.Tools.EconomySim
                 // End of in-game day: time-based decays, then the daily insurance bill (decision 11).
                 insurance.ApplyDailyRiskDecay(risk, 1.0);
                 pursuit.ApplyDailyNotorietyDecay(noto, 1.0);
+                if (policy.Status == InsurancePolicyStatus.Lapsed)
+                    credits -= billing.TryReinstate(policy, credits); // the player reinstates as soon as arrears are affordable
                 DailyBillingResult bill = billing.BillGameDay(day, risk, policies, credits);
                 credits -= bill.TotalPaidCredits;
 
