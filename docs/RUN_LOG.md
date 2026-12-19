@@ -247,3 +247,11 @@
   - core: `ComposeSpec(..., includePartMassInBaseMass)` 옵션 추가(기본 false = 기존 동작). 셋업의 장착 질량 칸은 가젯 조합기가 매번 덮어쓰기 때문에 부품 질량은 스펙 질량에 넣음. 테스트 +1.
 - PC 측정: Stage 2 터보 장착 시 최대 토크 510 → 638 Nm(×1.25), 로드아웃 티어 3, 10초 풀스로틀 155.1 → 162.9 km/h, 가젯 랙 장착 시 검차 불합격 사유에 랙 표시, 해제 후 510 Nm 복귀.
 - 알려진 한계: 부품 변경 후 손상 시각 효과는 초기화되어 보임(수치 손상은 유지). 세이브 로드와 같은 기존 한계.
+
+### U-03 — 진단 3계층 메뉴 (엔지니어 탭·개러지 허브·결과 화면)
+- 상태: ✅ 완료 · PC 검증 `run_eval.ps1 -Label u03 -PlayModeSmoke` Stage 1~3 PASS(180/180, `consoleErrors=0`) · Play Mode 진단 스모크 **4/4 PASS**
+- 코드 변경:
+  - 엔지니어 탭(F4)이 core `DiagnosticsTierService`를 거침: ① 무료 NPC 진단(0 Cr) ② 비교 보고서(게임 크레딧 750 Cr, 잔액 부족이면 거부·미차감, 기준 스틴트 저장 전엔 버튼 비활성) ③ 유료 AI 엔지니어 버튼은 회색 "DISABLED (AI-BILLING DEFERRED)" — 누르면 오프라인 스텁 응답만 표시, 과금 0.
+  - **결함 수정:** 이전에는 "Analyze Live Stint"가 기준 스틴트가 있으면 비교 보고서를 공짜로 같이 만들어 유료 계층을 우회했음 → 제거.
+  - 결과 화면에 `ENGINEER DIAGNOSIS [F4]` 버튼, 개러지 허브 버튼 이름을 `Diagnosis [F4]`로 변경.
+- PC 측정: 무료 진단 후 크레딧 2,000 그대로, 보고서 구매 후 1,250(−750, 지표 11개), 749 Cr에서 거부·미차감, 유료 AI `DisabledBillingDeferred`·billed 0.
