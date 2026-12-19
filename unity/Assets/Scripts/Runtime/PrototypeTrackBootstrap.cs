@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Blacktop.Core.Physics;
+using Blacktop.Core.World;
 using Blacktop.Unity.Adapters;
 using UnityEngine;
 
@@ -186,16 +187,17 @@ namespace Blacktop.Unity.Runtime
             Material rampMat = CreateColoredMaterial("JumpRampMat", new Color(0.96f, 0.42f, 0.10f));
 
             // Base outer runoff ground (1000m x 1000m, lower grip 0.65)
+            // U-04: enlarged to cover the urban (north), highway (east) and port (south) districts around the ring.
             GameObject runoff = CreateBox(
                 "RunoffGround",
                 trackRoot.transform,
-                new Vector3(0f, -0.25f, 0f),
-                new Vector3(1000f, 0.5f, 1000f),
+                new Vector3(300f, -0.25f, 0f),
+                new Vector3(1800f, 0.5f, 1400f),
                 Quaternion.identity,
                 apronMat,
                 withCollider: true);
-            runoff.AddComponent<UnitySurfaceGripTag>().surfaceFrictionScale = 0.65f;
-            runoff.GetComponent<Renderer>().material.mainTextureScale = new Vector2(76f, 76f);
+            TagSurface(runoff, RoadSurfaceKind.Grass);
+            runoff.GetComponent<Renderer>().material.mainTextureScale = new Vector2(137f, 106f);
 
             // 48-segment Circular Ring Circuit centered at (0, 0), Radius = 210m (clockwise from West (-210, 0) heading +Z)
             const int segments = 48;
@@ -216,9 +218,12 @@ namespace Blacktop.Unity.Runtime
                 Vector3 roadPos = dirOut * RingRadiusMeters + new Vector3(0f, -0.22f, 0f);
                 CreateAsphaltSegment($"RingRoad_{i}", trackRoot.transform, roadPos, new Vector3(RingRoadWidthMeters, 0.5f, roadChord), thetaDeg, asphaltMat);
 
-                // Continuous outer safety barrier wall (R = 225m, 4.5m tall)
+                // Outer safety barrier wall (R = 225m, 4.5m tall). U-04: one segment is left open at the north / east /
+                // south exits so the ring connects to the urban, highway and port districts.
+                bool districtExit = IsDistrictExitSegment(i);
                 Vector3 outerPos = dirOut * OuterWallRadiusMeters + new Vector3(0f, 2.0f, 0f);
-                CreateBox($"OuterBarrier_{i}", trackRoot.transform, outerPos, new Vector3(1.5f, 4.5f, outerWallChord), Quaternion.Euler(0f, thetaDeg, 0f), wallMat, true);
+                if (!districtExit)
+                    CreateBox($"OuterBarrier_{i}", trackRoot.transform, outerPos, new Vector3(1.5f, 4.5f, outerWallChord), Quaternion.Euler(0f, thetaDeg, 0f), wallMat, true);
 
                 // Inner safety barrier wall (R = 191.5m)
                 Vector3 innerPos = dirOut * InnerWallRadiusMeters + new Vector3(0f, 0.9f, 0f);
@@ -231,7 +236,7 @@ namespace Blacktop.Unity.Runtime
                 curb.AddComponent<UnitySurfaceGripTag>().surfaceFrictionScale = 0.88f;
 
                 // Optical-flow chevron markers along outer wall every 3rd segment
-                if (i % 3 == 0)
+                if (i % 3 == 0 && !districtExit)
                 {
                     Vector3 chevPos = dirOut * (OuterWallRadiusMeters - 1.0f) + new Vector3(0f, 1.35f, 0f);
                     CreateBox($"OuterChevron_{i}", trackRoot.transform, chevPos, new Vector3(0.35f, 1.1f, 3.6f), Quaternion.Euler(0f, thetaDeg, 0f), markerMat, false);
@@ -265,6 +270,100 @@ namespace Blacktop.Unity.Runtime
             CreateBox("JumpBeacon_R", trackRoot.transform, lipCenter + rampSide * 10.8f, new Vector3(0.6f, 4.4f, 0.6f), Quaternion.Euler(0f, rampYawDeg, 0f), markerMat, false);
 
             BuildTetherAnchorPylons(trackRoot.transform);
+            BuildPrototypeDistricts(trackRoot.transform, asphaltMat, wallMat, markerMat);
+        }
+
+        // Ring segments are 7.5 deg apart starting at West (theta 0 = (-210, 0)); 12 = North, 24 = East, 36 = South.
+        private static bool IsDistrictExitSegment(int i) => i == 12 || i == 24 || i == 36;
+
+        /// <summary>Applies the core <see cref="SurfaceGripTable"/> value for <paramref name="kind"/> to a collider object (U-04).</summary>
+        private static void TagSurface(GameObject go, RoadSurfaceKind kind)
+        {
+            UnitySurfaceGripTag tag = go.GetComponent<UnitySurfaceGripTag>();
+            if (tag == null)
+                tag = go.AddComponent<UnitySurfaceGripTag>();
+            tag.surfaceFrictionScale = (float)SurfaceGripTable.Resolve(kind);
+        }
+
+        /// <summary>
+        /// U-04: procedural blockout of the three districts from <see cref="WorldZoneLayout.CreateRingCircuitPrototypeDistrict"/>
+        /// (urban grid north, highway interchange east, port container yard south) plus exit roads from the ring.
+        /// [Prototype / Non-Final — WORLD-CONTENT DEFERRED] placement, sizes and colours are blockout only.
+        /// </summary>
+        private static void BuildPrototypeDistricts(Transform trackRoot, Material asphaltMat, Material wallMat, Material markerMat)
+        {
+            const float h = (float)WorldZoneLayout.RingCircuitBlockHalfMeters; // 240
+            GameObject districts = new GameObject("PrototypeDistricts");
+            districts.transform.SetParent(trackRoot, false);
+            Transform root = districts.transform;
+
+            // Exit roads from the ring (r = 222 m) across the circuit block edge into each district.
+            CreateAsphaltSegment("ExitRoad_North", root, new Vector3(0f, -0.22f, 240f), new Vector3(22f, 0.5f, 40f), 0f, asphaltMat);
+            CreateAsphaltSegment("ExitRoad_East", root, new Vector3(240f, -0.22f, 0f), new Vector3(22f, 0.5f, 40f), 90f, asphaltMat);
+            CreateAsphaltSegment("ExitRoad_South", root, new Vector3(0f, -0.22f, -240f), new Vector3(22f, 0.5f, 40f), 0f, asphaltMat);
+
+            // --- Urban grid (north): asphalt slab with a 6 x 5 block grid, 30 m streets, central avenue on x = 0.
+            Transform urban = new GameObject("District_Urban").transform;
+            urban.SetParent(root, false);
+            CreateAsphaltSegment("UrbanSlab", urban, new Vector3(0f, -0.23f, h + 200f), new Vector3(2f * h, 0.5f, 400f), 0f, asphaltMat);
+            float[] urbanX = { -200f, -120f, -40f, 40f, 120f, 200f };
+            float[] urbanZ = { 290f, 370f, 450f, 530f, 610f };
+            for (int xi = 0; xi < urbanX.Length; xi++)
+            {
+                for (int zi = 0; zi < urbanZ.Length; zi++)
+                {
+                    float height = 12f + ((xi * 7 + zi * 13) % 6) * 9f;
+                    float shade = 0.34f + ((xi + zi) % 4) * 0.07f;
+                    Material bMat = CreateColoredMaterial($"UrbanBldgMat_{xi}_{zi}", new Color(shade, shade + 0.02f, shade + 0.06f));
+                    CreateBox($"UrbanBlock_{xi}_{zi}", urban, new Vector3(urbanX[xi], height * 0.5f, urbanZ[zi]),
+                        new Vector3(50f, height, 50f), Quaternion.identity, bMat, true);
+                }
+            }
+
+            // --- Highway interchange (east): 800 m straight with guard rails, a north-south cross road at x = 640.
+            Transform highway = new GameObject("District_Highway").transform;
+            highway.SetParent(root, false);
+            CreateAsphaltSegment("HighwayMain", highway, new Vector3(h + 400f, -0.22f, 0f), new Vector3(30f, 0.5f, 800f), 90f, asphaltMat);
+            CreateAsphaltSegment("HighwayCross", highway, new Vector3(640f, -0.21f, 0f), new Vector3(24f, 0.5f, 2f * h - 20f), 0f, asphaltMat);
+            CreateRail(highway, "RailN_A", 262f, 626f, 16.5f, wallMat);
+            CreateRail(highway, "RailN_B", 654f, 1030f, 16.5f, wallMat);
+            CreateRail(highway, "RailS_A", 262f, 626f, -16.5f, wallMat);
+            CreateRail(highway, "RailS_B", 654f, 1030f, -16.5f, wallMat);
+            CreateBox("HighwayEndBarrier", highway, new Vector3(1036f, 1.0f, 0f), new Vector3(1.5f, 2.0f, 34f), Quaternion.identity, markerMat, true);
+            for (int i = 0; i < 9; i++)
+            {
+                float x = 300f + i * 90f;
+                CreateBox($"HighwaySignPost_{i}", highway, new Vector3(x, 3.5f, 19.5f), new Vector3(0.5f, 7f, 0.5f), Quaternion.identity, wallMat, false);
+            }
+
+            // --- Port container yard (south): gravel/concrete slab (grip 0.82) with container stacks and a central lane.
+            Transform port = new GameObject("District_Port").transform;
+            port.SetParent(root, false);
+            Material gravelMat = CreateColoredMaterial("PortGravelMat", new Color(0.46f, 0.44f, 0.40f));
+            GameObject portSlab = CreateBox("PortSlab", port, new Vector3(0f, -0.23f, -h - 200f), new Vector3(2f * h, 0.5f, 400f), Quaternion.identity, gravelMat, true);
+            TagSurface(portSlab, RoadSurfaceKind.PortConcreteGravel);
+            Color[] containerColors =
+            {
+                new Color(0.72f, 0.20f, 0.14f), new Color(0.14f, 0.36f, 0.62f), new Color(0.82f, 0.58f, 0.12f),
+                new Color(0.18f, 0.48f, 0.30f), new Color(0.56f, 0.56f, 0.58f)
+            };
+            float[] portX = { -190f, -130f, -70f, 70f, 130f, 190f };
+            for (int xi = 0; xi < portX.Length; xi++)
+            {
+                for (int row = 0; row < 8; row++)
+                {
+                    float z = -290f - row * 42f;
+                    int stack = 1 + (xi * 5 + row * 3) % 3;
+                    Material cMat = CreateColoredMaterial($"ContainerMat_{xi}_{row}", containerColors[(xi + row) % containerColors.Length]);
+                    CreateBox($"ContainerStack_{xi}_{row}", port, new Vector3(portX[xi], 1.3f * stack, z),
+                        new Vector3(12.2f, 2.6f * stack, 2.6f * 4f), Quaternion.identity, cMat, true);
+                }
+            }
+        }
+
+        private static void CreateRail(Transform parent, string name, float fromX, float toX, float z, Material mat)
+        {
+            CreateBox(name, parent, new Vector3(0.5f * (fromX + toX), 0.55f, z), new Vector3(toX - fromX, 1.1f, 0.5f), Quaternion.identity, mat, true);
         }
 
         private void BuildTetherAnchorPylons(Transform trackRoot)
@@ -348,19 +447,25 @@ namespace Blacktop.Unity.Runtime
             chassisRoot.layer = DefaultLayer;
             chassisRoot.transform.SetParent(vehicleControllerObj.transform, false);
 
-            MeshFilter lowerBodyMf = CreateSubdividedBox("LowerBody", chassisRoot.transform, new Vector3(0f, 0.08f, 0f), new Vector3(1.82f, 0.56f, 4.44f), 4, 3, 8, bodyMat);
-            MeshFilter cabinMf = CreateSubdividedBox("CabinGreenhouse", chassisRoot.transform, new Vector3(0f, 0.54f, -0.18f), new Vector3(1.48f, 0.46f, 2.05f), 3, 2, 4, cabinMat);
-            CreateBox("FrontSplitter", chassisRoot.transform, new Vector3(0f, -0.16f, 2.18f), new Vector3(1.84f, 0.08f, 0.24f), Quaternion.identity, accentMat, false);
-            GameObject frontBumperPart = CreateBox("FrontBumperPart", chassisRoot.transform, new Vector3(0f, -0.02f, 2.24f), new Vector3(1.82f, 0.22f, 0.16f), Quaternion.identity, accentMat, false);
-            GameObject hoodPart = CreateBox("HoodPanelPart", chassisRoot.transform, new Vector3(0f, 0.375f, 1.50f), new Vector3(1.42f, 0.05f, 1.24f), Quaternion.identity, hoodMat, false);
-            GameObject spoilerPart = CreateBox("RearSpoilerPart", chassisRoot.transform, new Vector3(0f, 0.54f, -2.06f), new Vector3(1.68f, 0.06f, 0.30f), Quaternion.identity, accentMat, false);
-            GameObject leftDoorPart = CreateBox("LeftDoorPart", chassisRoot.transform, new Vector3(-0.925f, 0.08f, 0.02f), new Vector3(0.06f, 0.44f, 1.32f), Quaternion.identity, doorMat, false);
-            GameObject rightDoorPart = CreateBox("RightDoorPart", chassisRoot.transform, new Vector3(0.925f, 0.08f, 0.02f), new Vector3(0.06f, 0.44f, 1.32f), Quaternion.identity, doorMat, false);
-            GameObject tailBar = CreateBox("TailBrakeLightBar", chassisRoot.transform, new Vector3(0f, 0.22f, -2.23f), new Vector3(1.56f, 0.10f, 0.05f), Quaternion.identity, brakeLightMat, false);
+            // U-01: body meshes live under a scalable "BodyShell" child so roster presets can resize the look per spec
+            // without touching the chassis BoxCollider (sized from VehicleSpec by UnityPhysxVehicleController).
+            GameObject bodyShell = new GameObject("BodyShell");
+            bodyShell.layer = IgnoreRaycastLayer;
+            bodyShell.transform.SetParent(chassisRoot.transform, false);
+
+            MeshFilter lowerBodyMf = CreateSubdividedBox("LowerBody", bodyShell.transform, new Vector3(0f, 0.08f, 0f), new Vector3(1.82f, 0.56f, 4.44f), 4, 3, 8, bodyMat);
+            MeshFilter cabinMf = CreateSubdividedBox("CabinGreenhouse", bodyShell.transform, new Vector3(0f, 0.54f, -0.18f), new Vector3(1.48f, 0.46f, 2.05f), 3, 2, 4, cabinMat);
+            CreateBox("FrontSplitter", bodyShell.transform, new Vector3(0f, -0.16f, 2.18f), new Vector3(1.84f, 0.08f, 0.24f), Quaternion.identity, accentMat, false);
+            GameObject frontBumperPart = CreateBox("FrontBumperPart", bodyShell.transform, new Vector3(0f, -0.02f, 2.24f), new Vector3(1.82f, 0.22f, 0.16f), Quaternion.identity, accentMat, false);
+            GameObject hoodPart = CreateBox("HoodPanelPart", bodyShell.transform, new Vector3(0f, 0.375f, 1.50f), new Vector3(1.42f, 0.05f, 1.24f), Quaternion.identity, hoodMat, false);
+            GameObject spoilerPart = CreateBox("RearSpoilerPart", bodyShell.transform, new Vector3(0f, 0.54f, -2.06f), new Vector3(1.68f, 0.06f, 0.30f), Quaternion.identity, accentMat, false);
+            GameObject leftDoorPart = CreateBox("LeftDoorPart", bodyShell.transform, new Vector3(-0.925f, 0.08f, 0.02f), new Vector3(0.06f, 0.44f, 1.32f), Quaternion.identity, doorMat, false);
+            GameObject rightDoorPart = CreateBox("RightDoorPart", bodyShell.transform, new Vector3(0.925f, 0.08f, 0.02f), new Vector3(0.06f, 0.44f, 1.32f), Quaternion.identity, doorMat, false);
+            GameObject tailBar = CreateBox("TailBrakeLightBar", bodyShell.transform, new Vector3(0f, 0.22f, -2.23f), new Vector3(1.56f, 0.10f, 0.05f), Quaternion.identity, brakeLightMat, false);
             Material nosFlameMat = CreateColoredMaterial("NitrousFlameMat", new Color(0.15f, 0.85f, 1.0f));
             GameObject nosFlameRoot = new GameObject("NitrousFlames");
             nosFlameRoot.layer = IgnoreRaycastLayer;
-            nosFlameRoot.transform.SetParent(chassisRoot.transform, false);
+            nosFlameRoot.transform.SetParent(bodyShell.transform, false);
             CreateBox("NosFlame_L", nosFlameRoot.transform, new Vector3(-0.52f, -0.06f, -2.45f), new Vector3(0.14f, 0.14f, 0.52f), Quaternion.identity, nosFlameMat, false);
             CreateBox("NosFlame_R", nosFlameRoot.transform, new Vector3(0.52f, -0.06f, -2.45f), new Vector3(0.14f, 0.14f, 0.52f), Quaternion.identity, nosFlameMat, false);
             nosFlameRoot.SetActive(false);
@@ -376,9 +481,9 @@ namespace Blacktop.Unity.Runtime
             // Mounted Phase 2 Tactical Gadget hardware visuals (toggled by SessionCapabilities & loadout)
             Material gadgetSteelMat = CreateColoredMaterial("GadgetSteelMat", new Color(0.24f, 0.27f, 0.32f));
             Material gadgetCyanMat = CreateColoredMaterial("GadgetCyanMat", new Color(0.14f, 0.88f, 1.0f));
-            GameObject mountedHarpoon = CreateBox("MountedHarpoonVisual", chassisRoot.transform, new Vector3(0f, 0.84f, 0.10f), new Vector3(0.42f, 0.16f, 0.72f), Quaternion.identity, gadgetCyanMat, false);
-            GameObject mountedWinch = CreateBox("MountedWinchVisual", chassisRoot.transform, new Vector3(0f, -0.06f, 2.24f), new Vector3(0.56f, 0.22f, 0.26f), Quaternion.identity, gadgetSteelMat, false);
-            GameObject mountedBumper = CreateBox("MountedBumperVisual", chassisRoot.transform, new Vector3(0f, -0.10f, 2.34f), new Vector3(1.88f, 0.28f, 0.20f), Quaternion.identity, gadgetSteelMat, false);
+            GameObject mountedHarpoon = CreateBox("MountedHarpoonVisual", bodyShell.transform, new Vector3(0f, 0.84f, 0.10f), new Vector3(0.42f, 0.16f, 0.72f), Quaternion.identity, gadgetCyanMat, false);
+            GameObject mountedWinch = CreateBox("MountedWinchVisual", bodyShell.transform, new Vector3(0f, -0.06f, 2.24f), new Vector3(0.56f, 0.22f, 0.26f), Quaternion.identity, gadgetSteelMat, false);
+            GameObject mountedBumper = CreateBox("MountedBumperVisual", bodyShell.transform, new Vector3(0f, -0.10f, 2.34f), new Vector3(1.88f, 0.28f, 0.20f), Quaternion.identity, gadgetSteelMat, false);
             mountedBumper.SetActive(false);
 
             VehicleGadgetController gadgetCtrl = vehicleControllerObj.AddComponent<VehicleGadgetController>();
@@ -433,6 +538,25 @@ namespace Blacktop.Unity.Runtime
             flowCtrl.telemetryHud = hud;
             flowCtrl.phase2Hud = phase2Hud;
             phase2Hud.flowController = flowCtrl;
+
+            VehicleRosterVisualPreset rosterVisuals = vehicleControllerObj.AddComponent<VehicleRosterVisualPreset>();
+            rosterVisuals.bridge = bridge;
+            rosterVisuals.bodyShell = bodyShell.transform;
+            rosterVisuals.bodyPaint = bodyMat;
+            rosterVisuals.hoodPaint = hoodMat;
+            rosterVisuals.doorPaint = doorMat;
+
+            WorldZoneRuntime zoneRuntime = vehicleControllerObj.AddComponent<WorldZoneRuntime>();
+            zoneRuntime.bridge = bridge;
+            zoneRuntime.flowController = flowCtrl;
+
+            RosterDriveSmokeTest rosterSmoke = vehicleControllerObj.AddComponent<RosterDriveSmokeTest>();
+            rosterSmoke.bridge = bridge;
+            rosterSmoke.flowController = flowCtrl;
+            rosterSmoke.domainController = domainCtrl;
+            rosterSmoke.hudOverlay = phase2Hud;
+            rosterSmoke.zoneRuntime = zoneRuntime;
+            rosterSmoke.gadgetController = gadgetCtrl;
 
             bridge.Initialize(worldAdapter);
             gadgetCtrl.InitializeLoadout();

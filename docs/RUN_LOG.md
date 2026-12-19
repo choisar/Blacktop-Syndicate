@@ -212,3 +212,46 @@
 - 문서: `AGENT_SPEC.md`(HEIST-01·POLICE-01·INS-01/02·이벤트 표·§5 레지스트리에 AGREED 2026-12-16 표기, 수치는 DEFERRED 유지), `NETWORK_DECISION_MEMO.md` §0 결정 결과, `task_phase4.md`/`task_phase5.md` 게이트 표, `economy_sim_report.md` 전면 갱신.
 - 하지 않은 것: 보험 정책 상태(연체·실효)의 세이브 저장, Unity 연결(U-10), 경찰 수치(미결정).
 
+
+---
+
+## Unity 후속 작업 (U-xx) — 2026-12-19 PC 연결 후
+
+### U-01 — FWD/AWD 토크 PhysX 적용 + 4종 전환 + 외형 프리셋
+- 상태: ✅ 완료 · PC 검증 `run_eval.ps1 -Label u01 -PlayModeSmoke` Stage 1~3 PASS(179/179, `consoleErrors=0`, `compilationFailed=False`) · Play Mode 로스터 스모크 **4/4 PASS**
+- 코드 변경:
+  - `UnityPhysxVehicleController`: 후륜 합계로 LSD를 다시 계산하던 부분을 없애고, core 솔버가 나눈 4륜 토크(`GetLastDriveTorqueNm`)를 그대로 PhysX 휠에 적용. 반사 엔진 관성도 `FrontTorqueShare`로 앞/뒤 분배(core와 동일). RWD는 같은 식이라 동작 동일.
+  - `VehicleSimulationBridge.SwitchVehicleSpec / CycleRosterVehicle`: 새 `VehicleSimulation`을 만들고 PhysX 컨트롤러를 재초기화(콜라이더·질량·휠 위치가 새 스펙을 따름). 현재 프로필 유지, 손상·텔레메트리는 새로 시작. **시승 전환일 뿐 개러지 소유 기록은 바꾸지 않음**(구매·소유 연결은 U-02).
+  - 전환 UI: `C` 키, 텔레메트리 HUD `Car [C]` 버튼, 개러지 허브 `< Prev Car / Next Car >` 줄(이름·구동방식·가격 표시).
+  - `VehicleRosterVisualPreset`(신규): 차체 메시를 새 `BodyShell` 하위로 옮겨 스펙 치수 비율로 스케일, 휠 반지름 비율로 휠 스케일, 차종별 도색. `[Prototype / Non-Final — WORLD-CONTENT DEFERRED]`. 물리는 이 트랜스폼을 읽지 않음.
+  - `RosterDriveSmokeTest`(신규, 에디터 전용·옵트인): `unity/Temp/blacktop_roster_smoke.flag`가 있으면 Play 시작 시 1회 실행(플래그 삭제) → Free Roam 진입 → 4대를 차례로 스폰 지점에서 4초 풀스로틀 → `[U-01 RosterSmoke]` 로그.
+- PC 측정(4초 풀스로틀, 스트리트 프로필):
+
+  | 차량 | 구동 | 속도 | 앞 토크 최대 | 뒤 토크 최대 |
+  |---|---|---|---|---|
+  | C-16 | FWD | 46.8 km/h | 1,740 Nm | 0 |
+  | RS-30T | RWD | 88.6 km/h | 0 | 5,781 Nm |
+  | H-45 | AWD | 77.1 km/h | 3,122 Nm | 4,312 Nm |
+  | GT-50 | RWD | 105.2 km/h | 0 | 6,546 Nm |
+
+- 참고: `-Recompile`과 `-PlayModeSmoke`를 같이 쓰면 재컴파일 직후 Play 요청에서 에디터 연결이 끊길 수 있음(EDITOR_CONNECTION_LOST, 코드 오류 아님). 다시 실행하면 PASS.
+- 검증 못 함: 사람이 직접 운전한 주행감(C-16 출발이 느린 편 → T3-8 튜닝 영역).
+
+### U-02 — 개러지 부품 상점·장착 UI + 실시간 반영 + 검차 연동
+- 상태: ✅ 완료 · PC 검증 `run_eval.ps1 -Label u02 -PlayModeSmoke` Stage 1~3 PASS(**180/180**, `consoleErrors=0`) · Play Mode 부품 스모크 **6/6 PASS**
+- 코드 변경:
+  - F5 드로어에 `Parts Shop` 하위 탭(카탈로그 6종 구매 / 인벤토리 장착 / 장착품 해제, 효과 문구, `PartLoadoutSummary`). 장착·해제는 개러지 허브에서만(주행 중 차량 재구성 방지), 구매는 언제나 가능. 개러지 허브에 `Parts Shop` 버튼과 "검차 로드아웃" 줄 추가.
+  - `Phase2DomainSessionController`: `PurchasePart / InstallPart / UninstallPart`(core `PartsShopService`), 초기화·세이브 로드·장착 변경 때 `SyncPartLoadoutToVehicle`. 검차가 장착 부품 최고 티어를 쓰고, 전술 가젯 랙이 있으면 불합격 사유 추가.
+  - **결함 수정:** 초기 보유 차량 기록의 spec id가 `proto_rs30t_coupe`(로스터에 없는 id)였음 → 로스터 id `proto_coupe_rwd_30t`로 수정.
+  - `VehicleSimulationBridge.ApplyOwnedPartLoadout`: `PartEffectComposer.ComposeSpec`로 차량을 제자리에서 재구성, 손상·타이어 마모는 세이브 로드와 같은 방식(`RestorePersistedCondition`, 균일 손상)으로 유지 → 부품 교체로 수리되지 않음. 시승 중인 다른 차에는 적용 안 함.
+  - core: `ComposeSpec(..., includePartMassInBaseMass)` 옵션 추가(기본 false = 기존 동작). 셋업의 장착 질량 칸은 가젯 조합기가 매번 덮어쓰기 때문에 부품 질량은 스펙 질량에 넣음. 테스트 +1.
+- PC 측정: Stage 2 터보 장착 시 최대 토크 510 → 638 Nm(×1.25), 로드아웃 티어 3, 10초 풀스로틀 155.1 → 162.9 km/h, 가젯 랙 장착 시 검차 불합격 사유에 랙 표시, 해제 후 510 Nm 복귀.
+- 알려진 한계: 부품 변경 후 손상 시각 효과는 초기화되어 보임(수치 손상은 유지). 세이브 로드와 같은 기존 한계.
+
+### U-03 — 진단 3계층 메뉴 (엔지니어 탭·개러지 허브·결과 화면)
+- 상태: ✅ 완료 · PC 검증 `run_eval.ps1 -Label u03 -PlayModeSmoke` Stage 1~3 PASS(180/180, `consoleErrors=0`) · Play Mode 진단 스모크 **4/4 PASS**
+- 코드 변경:
+  - 엔지니어 탭(F4)이 core `DiagnosticsTierService`를 거침: ① 무료 NPC 진단(0 Cr) ② 비교 보고서(게임 크레딧 750 Cr, 잔액 부족이면 거부·미차감, 기준 스틴트 저장 전엔 버튼 비활성) ③ 유료 AI 엔지니어 버튼은 회색 "DISABLED (AI-BILLING DEFERRED)" — 누르면 오프라인 스텁 응답만 표시, 과금 0.
+  - **결함 수정:** 이전에는 "Analyze Live Stint"가 기준 스틴트가 있으면 비교 보고서를 공짜로 같이 만들어 유료 계층을 우회했음 → 제거.
+  - 결과 화면에 `ENGINEER DIAGNOSIS [F4]` 버튼, 개러지 허브 버튼 이름을 `Diagnosis [F4]`로 변경.
+- PC 측정: 무료 진단 후 크레딧 2,000 그대로, 보고서 구매 후 1,250(−750, 지표 11개), 749 Cr에서 거부·미차감, 유료 AI `DisabledBillingDeferred`·billed 0.

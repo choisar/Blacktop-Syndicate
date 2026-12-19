@@ -828,7 +828,7 @@ namespace Blacktop.Unity.Runtime
 
         private void DrawGarageHubScreen(CultureInfo inv)
         {
-            Rect area = ComputeCenteredCardRect(maxWidth: 600f, topY: 58f, height: 610f, reserveRightCluster: true);
+            Rect area = ComputeCenteredCardRect(maxWidth: 600f, topY: 58f, height: 640f, reserveRightCluster: true);
             GUILayout.BeginArea(area, _cardStyle);
 
             GUILayout.Label("BLACKTOP SYNDICATE — GARAGE HUB", _titleStyle);
@@ -865,6 +865,20 @@ namespace Blacktop.Unity.Runtime
                     maxWearPct,
                     sim.ActiveProfile.ProfileId),
                 _bodyStyle);
+
+            // U-01 test-drive vehicle switcher (roster of 4: FWD / RWD / AWD / RWD). Ownership is unchanged (U-02).
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("< Prev Car", GUILayout.Width(96f), GUILayout.Height(24f)))
+                bridge.CycleRosterVehicle(-1);
+            VehicleRosterEntry rosterEntry = bridge.ActiveRosterEntry;
+            GUILayout.Label(
+                rosterEntry != null
+                    ? string.Format(inv, "Test Drive: {0} [{1}]  {2:N0} Cr", rosterEntry.DisplayName, rosterEntry.Drivetrain, rosterEntry.BaseValueCredits)
+                    : "Test Drive: " + sim.Spec.DisplayName,
+                _bodyStyle);
+            if (GUILayout.Button("Next Car > [C]", GUILayout.Width(110f), GUILayout.Height(24f)))
+                bridge.CycleRosterVehicle(1);
+            GUILayout.EndHorizontal();
 
             if (!string.IsNullOrEmpty(_garageMessage))
             {
@@ -950,9 +964,28 @@ namespace Blacktop.Unity.Runtime
                 phase2Hud.SetDomainSubTab(Phase2DomainSubTab.Garage);
                 phase2Hud.OpenTab(Phase2HudTab.Domain);
             }
-            if (phase2Hud != null && GUILayout.Button("Engineer [F4]", GUILayout.Height(24f)))
+            if (phase2Hud != null && GUILayout.Button("Parts Shop", GUILayout.Height(24f)))
+            {
+                phase2Hud.SetDomainSubTab(Phase2DomainSubTab.PartsShop);
+                phase2Hud.OpenTab(Phase2HudTab.Domain);
+            }
+            if (phase2Hud != null && GUILayout.Button("Diagnosis [F4]", GUILayout.Height(24f)))
                 phase2Hud.OpenTab(Phase2HudTab.Engineer);
             GUILayout.EndHorizontal();
+
+            // U-02: loadout that scrutineering evaluates (tier cap / gadget rack ban)
+            if (domainController != null)
+            {
+                PartLoadoutSummary loadout = domainController.ActiveLoadoutSummary;
+                GUILayout.Label(
+                    string.Format(inv, "Inspection loadout: {0} aftermarket | Highest Tier {1} | Gadget Rack {2} | {3:+0.0;-0.0;0} kg{4}",
+                        loadout.AftermarketPartCount,
+                        loadout.HighestPartTier,
+                        loadout.HasTacticalGadgetHardware ? "INSTALLED (banned)" : "none",
+                        loadout.TotalAddedMassKg,
+                        bridge.IsOwnedLoadoutActive ? string.Empty : "  (test-drive car: owned parts inactive)"),
+                    _bodyStyle);
+            }
 
             GUILayout.EndArea();
         }
@@ -1279,6 +1312,10 @@ namespace Blacktop.Unity.Runtime
                 ReturnToGarage();
             GUI.color = prev;
             GUILayout.EndHorizontal();
+
+            // U-03: diagnostics menu from the result screen (free NPC / credit comparison report / paid AI disabled)
+            if (phase2Hud != null && GUILayout.Button("ENGINEER DIAGNOSIS [F4]  (Free NPC · Comparison Report · Paid AI off)", GUILayout.Height(26f)))
+                phase2Hud.OpenTab(Phase2HudTab.Engineer);
 
             GUILayout.EndArea();
         }

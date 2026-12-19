@@ -277,11 +277,11 @@ namespace Blacktop.Unity.Runtime
                 chassisCoreRot,
                 _wheels,
                 fixedDt,
-                out double totalRearDriveTorqueNm,
+                out double _,
                 out double frontAxleBrakeTorqueNm,
                 out double rearAxleBrakeTorqueNm);
 
-            DistributeAxleTorquesAndInertia(in spec, in setup, in profile, in pt, totalRearDriveTorqueNm, frontAxleBrakeTorqueNm, rearAxleBrakeTorqueNm, fixedDt);
+            DistributeAxleTorquesAndInertia(in spec, in profile, in pt, frontAxleBrakeTorqueNm, rearAxleBrakeTorqueNm, fixedDt);
 
             // 3. Airborne & handbrake drift timers (ArcadeCarPhysics MIT)
             bool allAirborne = !_wheels[0].IsGrounded && !_wheels[1].IsGrounded && !_wheels[2].IsGrounded && !_wheels[3].IsGrounded;
@@ -653,32 +653,32 @@ namespace Blacktop.Unity.Runtime
 
         private void DistributeAxleTorquesAndInertia(
             in VehicleSpec spec,
-            in VehicleSetup setup,
             in PhysicsProfile profile,
             in PowertrainState pt,
-            double totalRearDriveTorqueNm,
             double frontAxleBrakeTorqueNm,
             double rearAxleBrakeTorqueNm,
             double fixedDt)
         {
-            double gearRatio = GetTotalGearRatio(in setup, pt.CurrentGear);
-            double reflectedPerRearWheel = (pt.CurrentGear != 0 && pt.ClutchEngagement > 1e-3)
+            // U-01 (T3-3): reflected engine inertia follows the drivetrain layout exactly like the core
+            // PowertrainAndBrakeSolver (RWD: rear only; FWD/AWD: split by FrontTorqueShare).
+            double gearRatio = GetTotalGearRatio(_simulation.Setup, pt.CurrentGear);
+            double reflectedPerDrivenWheel = (pt.CurrentGear != 0 && pt.ClutchEngagement > 1e-3)
                 ? 0.5 * pt.ClutchEngagement * spec.EngineInertiaKgM2 * gearRatio * gearRatio
                 : 0.0;
+            double frontShare = spec.Drivetrain == DrivetrainLayout.RearWheelDrive ? 0.0 : spec.FrontTorqueShare;
 
-            _effectiveWheelInertia[0] = spec.WheelRotationalInertiaKgM2;
-            _effectiveWheelInertia[1] = spec.WheelRotationalInertiaKgM2;
-            _effectiveWheelInertia[2] = spec.WheelRotationalInertiaKgM2 + reflectedPerRearWheel;
-            _effectiveWheelInertia[3] = spec.WheelRotationalInertiaKgM2 + reflectedPerRearWheel;
+            _effectiveWheelInertia[0] = spec.WheelRotationalInertiaKgM2 + reflectedPerDrivenWheel * frontShare;
+            _effectiveWheelInertia[1] = spec.WheelRotationalInertiaKgM2 + reflectedPerDrivenWheel * frontShare;
+            _effectiveWheelInertia[2] = spec.WheelRotationalInertiaKgM2 + reflectedPerDrivenWheel * (1.0 - frontShare);
+            _effectiveWheelInertia[3] = spec.WheelRotationalInertiaKgM2 + reflectedPerDrivenWheel * (1.0 - frontShare);
 
-            double omegaDiff = _wheels[2].AngularVelocityRadPerSec - _wheels[3].AngularVelocityRadPerSec;
-            double lsdMaxBiasTorque = System.Math.Abs(totalRearDriveTorqueNm) * setup.LsdLockingCoefficient + 120.0 * setup.LsdLockingCoefficient;
-            double lsdTransfer = MathUtil.Clamp(omegaDiff * 85.0 * setup.LsdLockingCoefficient, -lsdMaxBiasTorque, lsdMaxBiasTorque);
-
-            _driveTorquesNm[0] = 0.0;
-            _driveTorquesNm[1] = 0.0;
-            _driveTorquesNm[2] = 0.5 * totalRearDriveTorqueNm - lsdTransfer;
-            _driveTorquesNm[3] = 0.5 * totalRearDriveTorqueNm + lsdTransfer;
+            // U-01 (T3-3): use the per-wheel drive torque the core solver already split (center split + per-axle LSD)
+            // instead of re-deriving a rear-only LSD here. For RWD this is the identical expression the old Unity
+            // path computed (same wheel speeds, same LSD constants), so RS-30T / GT-50 behaviour is unchanged.
+            _driveTorquesNm[0] = _simulation.GetLastDriveTorqueNm(WheelIndex.FrontLeft);
+            _driveTorquesNm[1] = _simulation.GetLastDriveTorqueNm(WheelIndex.FrontRight);
+            _driveTorquesNm[2] = _simulation.GetLastDriveTorqueNm(WheelIndex.RearLeft);
+            _driveTorquesNm[3] = _simulation.GetLastDriveTorqueNm(WheelIndex.RearRight);
 
             _brakeTorquesNm[0] = 0.5 * frontAxleBrakeTorqueNm;
             _brakeTorquesNm[1] = 0.5 * frontAxleBrakeTorqueNm;

@@ -106,5 +106,42 @@ namespace Blacktop.Core.Tests
             if (t.HasValue)
                 list.Add(t.Value);
         }
+
+        [Fact]
+        public void RingCircuitDistrict_KeepsWholeRingInCircuitBlock_AndPlacesThreeDistrictsAround()
+        {
+            WorldZoneLayout layout = WorldZoneLayout.CreateRingCircuitPrototypeDistrict();
+            Assert.Equal(4, layout.Zones.Count);
+
+            // Every point of the ring road (r = 197..223 m) and its outer wall (225 m) is in the circuit block.
+            for (int deg = 0; deg < 360; deg += 5)
+            {
+                double rad = deg * System.Math.PI / 180.0;
+                foreach (double r in new[] { 197.0, 210.0, 225.0 })
+                    Assert.Equal("zone_circuit", layout.FindZoneAt(P(-r * System.Math.Cos(rad), r * System.Math.Sin(rad)))!.ZoneId);
+            }
+
+            Assert.Equal(WorldZoneKind.UrbanGrid, layout.FindZoneAt(P(0, 440))!.Kind);
+            Assert.Equal(WorldZoneKind.HighwayInterchange, layout.FindZoneAt(P(640, 0))!.Kind);
+            Assert.Equal(WorldZoneKind.PortContainerYard, layout.FindZoneAt(P(0, -440))!.Kind);
+            Assert.Null(layout.FindZoneAt(P(-400, 0))); // west: open-world fallback
+            Assert.Equal(PhysicsProfilePresets.StreetActionId, layout.FallbackProfileId);
+
+            // Leaving the circuit through the north exit swaps COMPETITIVE -> STREET_ACTION exactly once.
+            WorldZoneTracker tracker = new WorldZoneTracker(layout);
+            Assert.Null(tracker.Update(P(0, 210)));
+            int swaps = 0;
+            for (double z = 210; z <= 360; z += 1.0)
+            {
+                ZoneTransition? t = tracker.Update(P(0, z));
+                if (t.HasValue && t.Value.RequiresProfileSwitch)
+                {
+                    swaps++;
+                    Assert.Equal(PhysicsProfilePresets.StreetActionId, t.Value.ToProfileId);
+                }
+            }
+            Assert.Equal(1, swaps);
+            Assert.Equal("zone_urban", tracker.CurrentZoneId);
+        }
     }
 }
