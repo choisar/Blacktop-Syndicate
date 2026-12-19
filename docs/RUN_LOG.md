@@ -212,3 +212,27 @@
 - 문서: `AGENT_SPEC.md`(HEIST-01·POLICE-01·INS-01/02·이벤트 표·§5 레지스트리에 AGREED 2026-12-16 표기, 수치는 DEFERRED 유지), `NETWORK_DECISION_MEMO.md` §0 결정 결과, `task_phase4.md`/`task_phase5.md` 게이트 표, `economy_sim_report.md` 전면 갱신.
 - 하지 않은 것: 보험 정책 상태(연체·실효)의 세이브 저장, Unity 연결(U-10), 경찰 수치(미결정).
 
+
+---
+
+## Unity 후속 작업 (U-xx) — 2026-12-19 PC 연결 후
+
+### U-01 — FWD/AWD 토크 PhysX 적용 + 4종 전환 + 외형 프리셋
+- 상태: ✅ 완료 · PC 검증 `run_eval.ps1 -Label u01 -PlayModeSmoke` Stage 1~3 PASS(179/179, `consoleErrors=0`, `compilationFailed=False`) · Play Mode 로스터 스모크 **4/4 PASS**
+- 코드 변경:
+  - `UnityPhysxVehicleController`: 후륜 합계로 LSD를 다시 계산하던 부분을 없애고, core 솔버가 나눈 4륜 토크(`GetLastDriveTorqueNm`)를 그대로 PhysX 휠에 적용. 반사 엔진 관성도 `FrontTorqueShare`로 앞/뒤 분배(core와 동일). RWD는 같은 식이라 동작 동일.
+  - `VehicleSimulationBridge.SwitchVehicleSpec / CycleRosterVehicle`: 새 `VehicleSimulation`을 만들고 PhysX 컨트롤러를 재초기화(콜라이더·질량·휠 위치가 새 스펙을 따름). 현재 프로필 유지, 손상·텔레메트리는 새로 시작. **시승 전환일 뿐 개러지 소유 기록은 바꾸지 않음**(구매·소유 연결은 U-02).
+  - 전환 UI: `C` 키, 텔레메트리 HUD `Car [C]` 버튼, 개러지 허브 `< Prev Car / Next Car >` 줄(이름·구동방식·가격 표시).
+  - `VehicleRosterVisualPreset`(신규): 차체 메시를 새 `BodyShell` 하위로 옮겨 스펙 치수 비율로 스케일, 휠 반지름 비율로 휠 스케일, 차종별 도색. `[Prototype / Non-Final — WORLD-CONTENT DEFERRED]`. 물리는 이 트랜스폼을 읽지 않음.
+  - `RosterDriveSmokeTest`(신규, 에디터 전용·옵트인): `unity/Temp/blacktop_roster_smoke.flag`가 있으면 Play 시작 시 1회 실행(플래그 삭제) → Free Roam 진입 → 4대를 차례로 스폰 지점에서 4초 풀스로틀 → `[U-01 RosterSmoke]` 로그.
+- PC 측정(4초 풀스로틀, 스트리트 프로필):
+
+  | 차량 | 구동 | 속도 | 앞 토크 최대 | 뒤 토크 최대 |
+  |---|---|---|---|---|
+  | C-16 | FWD | 46.8 km/h | 1,740 Nm | 0 |
+  | RS-30T | RWD | 88.6 km/h | 0 | 5,781 Nm |
+  | H-45 | AWD | 77.1 km/h | 3,122 Nm | 4,312 Nm |
+  | GT-50 | RWD | 105.2 km/h | 0 | 6,546 Nm |
+
+- 참고: `-Recompile`과 `-PlayModeSmoke`를 같이 쓰면 재컴파일 직후 Play 요청에서 에디터 연결이 끊길 수 있음(EDITOR_CONNECTION_LOST, 코드 오류 아님). 다시 실행하면 PASS.
+- 검증 못 함: 사람이 직접 운전한 주행감(C-16 출발이 느린 편 → T3-8 튜닝 영역).
