@@ -236,3 +236,14 @@
 
 - 참고: `-Recompile`과 `-PlayModeSmoke`를 같이 쓰면 재컴파일 직후 Play 요청에서 에디터 연결이 끊길 수 있음(EDITOR_CONNECTION_LOST, 코드 오류 아님). 다시 실행하면 PASS.
 - 검증 못 함: 사람이 직접 운전한 주행감(C-16 출발이 느린 편 → T3-8 튜닝 영역).
+
+### U-02 — 개러지 부품 상점·장착 UI + 실시간 반영 + 검차 연동
+- 상태: ✅ 완료 · PC 검증 `run_eval.ps1 -Label u02 -PlayModeSmoke` Stage 1~3 PASS(**180/180**, `consoleErrors=0`) · Play Mode 부품 스모크 **6/6 PASS**
+- 코드 변경:
+  - F5 드로어에 `Parts Shop` 하위 탭(카탈로그 6종 구매 / 인벤토리 장착 / 장착품 해제, 효과 문구, `PartLoadoutSummary`). 장착·해제는 개러지 허브에서만(주행 중 차량 재구성 방지), 구매는 언제나 가능. 개러지 허브에 `Parts Shop` 버튼과 "검차 로드아웃" 줄 추가.
+  - `Phase2DomainSessionController`: `PurchasePart / InstallPart / UninstallPart`(core `PartsShopService`), 초기화·세이브 로드·장착 변경 때 `SyncPartLoadoutToVehicle`. 검차가 장착 부품 최고 티어를 쓰고, 전술 가젯 랙이 있으면 불합격 사유 추가.
+  - **결함 수정:** 초기 보유 차량 기록의 spec id가 `proto_rs30t_coupe`(로스터에 없는 id)였음 → 로스터 id `proto_coupe_rwd_30t`로 수정.
+  - `VehicleSimulationBridge.ApplyOwnedPartLoadout`: `PartEffectComposer.ComposeSpec`로 차량을 제자리에서 재구성, 손상·타이어 마모는 세이브 로드와 같은 방식(`RestorePersistedCondition`, 균일 손상)으로 유지 → 부품 교체로 수리되지 않음. 시승 중인 다른 차에는 적용 안 함.
+  - core: `ComposeSpec(..., includePartMassInBaseMass)` 옵션 추가(기본 false = 기존 동작). 셋업의 장착 질량 칸은 가젯 조합기가 매번 덮어쓰기 때문에 부품 질량은 스펙 질량에 넣음. 테스트 +1.
+- PC 측정: Stage 2 터보 장착 시 최대 토크 510 → 638 Nm(×1.25), 로드아웃 티어 3, 10초 풀스로틀 155.1 → 162.9 km/h, 가젯 랙 장착 시 검차 불합격 사유에 랙 표시, 해제 후 510 Nm 복귀.
+- 알려진 한계: 부품 변경 후 손상 시각 효과는 초기화되어 보임(수치 손상은 유지). 세이브 로드와 같은 기존 한계.
