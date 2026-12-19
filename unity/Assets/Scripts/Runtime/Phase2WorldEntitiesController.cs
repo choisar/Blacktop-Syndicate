@@ -84,6 +84,19 @@ namespace Blacktop.Unity.Runtime
         private AiEntity _convoyEntity;
         private AiEntity _escortEntity;
 
+        // U-05: civilian traffic pool driven by the core CivilianTrafficScheduler (Free Roam only).
+        // [Prototype / Non-Final — WORLD-CONTENT DEFERRED] count, seed, lanes and colours.
+        public const int DefaultCivilianCount = 8;
+        private const ulong CivilianTrafficSeed = 20261219UL;
+        private readonly Dictionary<string, AiEntity> _civilianEntities = new Dictionary<string, AiEntity>(StringComparer.Ordinal);
+        private List<TrafficLane> _civilianLanes;
+        private CivilianTrafficScheduler _civilianScheduler;
+        private bool _civilianTrafficEnabled;
+        private VehicleSpec _civilianSpec;
+        private VehicleSetup _civilianSetup;
+        private Material[] _civilianBodyMats;
+        private int _civilianRecycleCount;
+
         private UnityWorldCollisionQueryAdapter _worldQuery;
         private VehicleGadgetController _gadgetController;
         private PhysicsProfile _aiStreetProfile;
@@ -136,6 +149,9 @@ namespace Blacktop.Unity.Runtime
         public HeistMissionRuntime HeistRuntime => _heistRuntime;
         public int ActivePoliceCount => _policeEntities.Count;
         public int ActiveRaceRivalCount => _raceEntities.Count;
+        public int ActiveCivilianCount => _civilianEntities.Count;
+        public int CivilianRecycleCount => _civilianRecycleCount;
+        public bool CivilianTrafficEnabled => _civilianTrafficEnabled;
         public bool HasActiveHeistConvoy => _convoyEntity != null && _heistRuntime.Status == HeistMissionStatus.InProgress;
         public Vector3 ActiveObjectiveWorldPosition => _activeObjectiveWorldPosition;
         public string ActiveObjectiveLabel => _activeObjectiveLabel;
@@ -173,6 +189,7 @@ namespace Blacktop.Unity.Runtime
             _convoyReachedCruiseSpeed = false;
             ClearRaceOpponents();
             ClearCheckpointGates();
+            ClearCivilianTraffic();
             _pairCooldownEndTime.Clear();
 
             if (_objectiveBeaconRoot != null)
@@ -198,10 +215,13 @@ namespace Blacktop.Unity.Runtime
 
             SyncPlayerPhysxMetadata();
 
+            double fixedDt = Time.fixedDeltaTime > 0f ? Time.fixedDeltaTime : VehicleSimulation.DefaultFixedDeltaTime;
+            if (_civilianTrafficEnabled)
+                StepCivilianTraffic(bridge.Simulation, fixedDt);
+
             if (_policeEntities.Count == 0 && _convoyEntity == null && _escortEntity == null && _raceEntities.Count == 0)
                 return;
 
-            double fixedDt = Time.fixedDeltaTime > 0f ? Time.fixedDeltaTime : VehicleSimulation.DefaultFixedDeltaTime;
             StepAiFixedTick(bridge.Simulation, fixedDt);
         }
 
@@ -868,6 +888,170 @@ namespace Blacktop.Unity.Runtime
                     bestForward = candidate;
                 }
             }
+        }
+
+        /// <summary>
+        /// U-05: turns Free Roam civilian traffic on/off. On: a pool of <see cref="DefaultCivilianCount"/> light PhysX
+        /// cars (C-16 compact spec) is spawned / recycled from <see cref="CivilianTrafficScheduler"/> events and drives
+        /// the district lanes with <see cref="AiVehicleDriverController.ComputeLaneFollowInput"/>. Each car carries an
+        /// <see cref="ActorRole.CivilianNpc"/> context, so V2V hits publish civilian collision facts (INS-01: insurance
+        /// risk unchanged, no-accident distance reset). Off: the pool is destroyed.
+        /// </summary>
+        public void SetCivilianTrafficEnabled(bool enabled)
+        {
+            if (enabled == _civilianTrafficEnabled)
+                return;
+            _civilianTrafficEnabled = enabled;
+            if (!enabled)
+            {
+                ClearCivilianTraffic();
+                return;
+            }
+
+            EnsureInitialized();
+            if (_civilianLanes == null)
+                _civilianLanes = PrototypeCivilianLanes.CreateRingCircuitDistrictLanes();
+            _civilianScheduler = new CivilianTrafficScheduler(_civilianLanes, DefaultCivilianCount, CivilianTrafficSeed);
+        }
+
+        /// <summary>Nearest live civilian car to <paramref name="from"/> (test / HUD helper).</summary>
+        public bool TryGetNearestCivilian(Vector3 from, out Vector3 position, out Vector3 forward, out float distance)
+        {
+            position = Vector3.zero;
+            forward = Vector3.forward;
+            distance = float.MaxValue;
+            bool found = false;
+            foreach (KeyValuePair<string, AiEntity> kv in _civilianEntities)
+            {
+                if (kv.Value.Simulation == null)
+                    continue;
+                VehiclePhysicalState st = kv.Value.Simulation.CurrentState;
+                Vector3 p = st.Position.ToUnity();
+                float d = Vector3.Distance(new Vector3(p.x, 0f, p.z), new Vector3(from.x, 0f, from.z));
+                if (d < distance)
+                {
+                    distance = d;
+                    position = p;
+                    forward = st.Orientation.Forward.ToUnity();
+                    found = true;
+                }
+            }
+            return found;
+        }
+
+        /// <summary>Largest flat distance from <paramref name="from"/> to any live civilian car (0 when none).</summary>
+        public float MaxCivilianDistanceFrom(Vector3 from)
+        {
+            float max = 0f;
+            foreach (KeyValuePair<string, AiEntity> kv in _civilianEntities)
+            {
+                if (kv.Value.Simulation == null)
+                    continue;
+                Vector3 p = kv.Value.Simulation.CurrentState.Position.ToUnity();
+                max = Mathf.Max(max, Vector3.Distance(new Vector3(p.x, 0f, p.z), new Vector3(from.x, 0f, from.z)));
+            }
+            return max;
+        }
+
+        public void ClearCivilianTraffic()
+        {
+            foreach (KeyValuePair<string, AiEntity> kv in _civilianEntities)
+                DestroyEntity(kv.Value);
+            _civilianEntities.Clear();
+            _civilianScheduler = null;
+        }
+
+        private void StepCivilianTraffic(VehicleSimulation playerSim, double fixedDt)
+        {
+            if (_civilianScheduler == null || _worldQuery == null)
+                return;
+
+            Vec3 playerPos = playerSim.CurrentState.Position;
+            IReadOnlyList<TrafficSlotEvent> events = _civilianScheduler.Step(in playerPos, fixedDt);
+            for (int i = 0; i < events.Count; i++)
+            {
+                TrafficSlotEvent ev = events[i];
+                Vector3 pos = ev.Position.ToUnity() + Vector3.up * 0.7f;
+                Vector3 fwd = ev.Forward.ToUnity();
+                Quaternion rot = fwd.sqrMagnitude > 1e-4f ? Quaternion.LookRotation(new Vector3(fwd.x, 0f, fwd.z).normalized, Vector3.up) : Quaternion.identity;
+
+                if (_civilianEntities.TryGetValue(ev.VehicleId, out AiEntity existing) && existing.PhysxVehicle != null)
+                {
+                    existing.PhysxVehicle.TeleportAndReset(pos, rot);
+                    _civilianRecycleCount++;
+                }
+                else
+                {
+                    _civilianEntities[ev.VehicleId] = SpawnCivilianEntity(ev.VehicleId, pos, rot);
+                }
+            }
+
+            IReadOnlyList<CivilianTrafficSlot> slots = _civilianScheduler.Slots;
+            for (int i = 0; i < slots.Count; i++)
+            {
+                if (!_civilianEntities.TryGetValue(slots[i].VehicleId, out AiEntity civ) || civ.PhysxVehicle == null)
+                    continue;
+
+                TrafficLane lane = _civilianLanes[slots[i].LaneIndex];
+                VehiclePhysicalState st = civ.Simulation.CurrentState;
+                VehicleInputFrame input = AiVehicleDriverController.ComputeLaneFollowInput(in st, lane, slots[i].CruiseSpeedMps * 3.6);
+                civ.PhysxVehicle.SetInput(in input);
+            }
+        }
+
+        private AiEntity SpawnCivilianEntity(string slotId, Vector3 spawnPos, Quaternion spawnRot)
+        {
+            EnsureSpecsAndMaterials();
+            if (_civilianSpec == null)
+            {
+                _civilianSpec = PrototypeVehicleCatalog.CreateCompactFwdEntryCoupeSpec();
+                _civilianSetup = PrototypeVehicleCatalog.CreateBaselineSetup();
+                _civilianBodyMats = new[]
+                {
+                    TrackMaterial(CreateLitMaterial("CivSilverMat", new Color(0.70f, 0.72f, 0.75f))),
+                    TrackMaterial(CreateLitMaterial("CivTealMat", new Color(0.20f, 0.55f, 0.58f))),
+                    TrackMaterial(CreateLitMaterial("CivCreamMat", new Color(0.86f, 0.80f, 0.64f))),
+                    TrackMaterial(CreateLitMaterial("CivNavyMat", new Color(0.16f, 0.20f, 0.36f)))
+                };
+            }
+
+            string entityId = "civ_npc_" + slotId;
+            ActorContext ctx = new ActorContext(entityId, "unity_open", SessionType.OpenWorld, ActorRole.CivilianNpc);
+            VehicleSimulation sim = new VehicleSimulation(
+                _civilianSpec,
+                _civilianSetup,
+                _aiStreetProfile,
+                SessionCapabilityFlags.OpenWorldAndHeistDirection,
+                _worldQuery,
+                spawnPos.ToCore(),
+                spawnRot.ToCore());
+
+            Material bodyMat = _civilianBodyMats[_civilianEntities.Count % _civilianBodyMats.Length];
+            GameObject root = BuildRaceRivalVisual(
+                entityId, sim, bodyMat,
+                out Transform chassis, out Transform wFl, out Transform wFr, out Transform wRl, out Transform wRr,
+                out VehicleDamageVisualController dmgCtrl, out List<Mesh> createdMeshes);
+
+            UnityPhysxVehicleController physx = AttachAndInitializeAiPhysx(
+                chassis, sim, wFl, wFr, wRl, wRr, entityId, ctx,
+                frontalDamageAttenuation: 1.0, spawnPos, spawnRot);
+
+            return new AiEntity
+            {
+                EntityId = entityId,
+                Label = "Civilian",
+                Role = ActorRole.CivilianNpc,
+                Simulation = sim,
+                PhysxVehicle = physx,
+                RootObject = root,
+                ChassisRoot = chassis,
+                WheelFL = wFl,
+                WheelFR = wFr,
+                WheelRL = wRl,
+                WheelRR = wRr,
+                DamageVisuals = dmgCtrl,
+                CreatedMeshes = createdMeshes
+            };
         }
 
         private UnityPhysxVehicleController AttachAndInitializeAiPhysx(

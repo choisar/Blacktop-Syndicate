@@ -979,10 +979,34 @@ namespace Blacktop.Unity.Runtime
             _inDriveOverheatWarningIssued = false;
         }
 
+        /// <summary>Live PhysX player-vs-civilian collisions seen this session (U-05 check / HUD).</summary>
+        public int LiveCivilianCollisionCount { get; private set; }
+
+        /// <summary>
+        /// U-05: live PhysX V2V facts between the player and a <see cref="ActorRole.CivilianNpc"/> car go through the
+        /// insurance service (INS-01: risk score unchanged, clean-driving distance reset). Scenario buttons and wall hits
+        /// already call the service themselves, so only live V2V facts (event id prefix "v2v_col_") are handled here.
+        /// Live hits on police / race / heist AI are intentionally not wired yet (separate decision).
+        /// </summary>
+        private void ApplyLiveCivilianCollisionToInsurance(VehicleCollisionFact f)
+        {
+            if (f == null || f.EventId == null || !f.EventId.StartsWith("v2v_col_", StringComparison.Ordinal))
+                return;
+            bool playerInvolved = f.SourceActor.ActorId == PlayerDriverId || f.TargetActor.ActorId == PlayerDriverId;
+            bool civilianInvolved = f.SourceActor.Role == ActorRole.CivilianNpc || f.TargetActor.Role == ActorRole.CivilianNpc;
+            if (!playerInvolved || !civilianInvolved)
+                return;
+
+            LiveCivilianCollisionCount++;
+            CollisionIntentClassification cls = _insuranceService.ApplyCollisionFact(f, _accountRisk, _intentEvaluator);
+            AppendFeed($"[INS] Civilian hit: Intent={cls} -> Risk={_accountRisk.InsuranceRiskScore:F1}, clean distance reset");
+        }
+
         private void SubscribeFactBus()
         {
             _factBus.Subscribe<VehicleCollisionFact>(f =>
                 AppendFeed($"[FACT] Collision {f.SourceVehicleId} -> {f.TargetVehicleId} ({f.ImpactImpulseNewtonSec:F0} N*s)"));
+            _factBus.Subscribe<VehicleCollisionFact>(ApplyLiveCivilianCollisionToInsurance);
             _factBus.Subscribe<VehicleDestroyedFact>(f =>
                 AppendFeed($"[FACT] Wrecked {f.VehicleId} (CaptureRange={f.WithinPoliceCaptureRange})"));
             _factBus.Subscribe<VehicleRecoveredFact>(f =>

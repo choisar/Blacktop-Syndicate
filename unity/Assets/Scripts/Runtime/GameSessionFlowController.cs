@@ -252,6 +252,7 @@ namespace Blacktop.Unity.Runtime
         public void EnterFreeRoam()
         {
             ResolveReferences();
+            worldEntities?.SetCivilianTrafficEnabled(true); // U-05
             _garageMessage = string.Empty;
             _lapTracker = null;
             CurrentLap = 0;
@@ -601,6 +602,7 @@ namespace Blacktop.Unity.Runtime
             worldEntities?.SetCountdownHold(false);
             worldEntities?.ClearRaceOpponents();
             worldEntities?.ClearCheckpointGates();
+            worldEntities?.SetCivilianTrafficEnabled(false); // U-05: civilian traffic is Free Roam only
 
             if (worldEntities != null && worldEntities.HeistRuntime != null &&
                 worldEntities.HeistRuntime.Status == HeistMissionStatus.InProgress)

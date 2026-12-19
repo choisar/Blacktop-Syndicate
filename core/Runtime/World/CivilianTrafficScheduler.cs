@@ -68,6 +68,32 @@ namespace Blacktop.Core.World
             return _points[0];
         }
 
+        /// <summary>Arc length of the lane point closest to <paramref name="worldPosition"/> (XZ plane), for lane following (U-05).</summary>
+        public double ProjectArc(in Vec3 worldPosition)
+        {
+            double bestArc = 0.0;
+            double bestDistSq = double.PositiveInfinity;
+            for (int i = 0; i < _points.Length; i++)
+            {
+                Vec3 a = _points[i];
+                Vec3 b = _points[(i + 1) % _points.Length];
+                double dx = b.X - a.X, dz = b.Z - a.Z;
+                double segLenSq = dx * dx + dz * dz;
+                double t = segLenSq > 1e-12
+                    ? MathUtil.Clamp01(((worldPosition.X - a.X) * dx + (worldPosition.Z - a.Z) * dz) / segLenSq)
+                    : 0.0;
+                double px = a.X + dx * t - worldPosition.X;
+                double pz = a.Z + dz * t - worldPosition.Z;
+                double distSq = px * px + pz * pz;
+                if (distSq < bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    bestArc = _cumulative[i] + System.Math.Sqrt(segLenSq) * t;
+                }
+            }
+            return WrapArc(bestArc);
+        }
+
         /// <summary>Rectangular loop helper for prototype districts.</summary>
         public static TrafficLane CreateRectangleLoop(string laneId, double minX, double maxX, double minZ, double maxZ, double speedLimitMps) =>
             new TrafficLane(laneId, new[]
@@ -77,6 +103,22 @@ namespace Blacktop.Core.World
                 new Vec3(maxX, 0.0, maxZ),
                 new Vec3(maxX, 0.0, minZ)
             }, speedLimitMps);
+    }
+
+    /// <summary>
+    /// U-05: civilian lanes that match the <see cref="WorldZoneLayout.CreateRingCircuitPrototypeDistrict"/> scene blockout
+    /// (urban street loops between the building blocks, highway out-and-back loop, port central lane loop). None on the
+    /// ring circuit. [Prototype / Non-Final — WORLD-CONTENT DEFERRED]
+    /// </summary>
+    public static class PrototypeCivilianLanes
+    {
+        public static List<TrafficLane> CreateRingCircuitDistrictLanes() => new List<TrafficLane>
+        {
+            TrafficLane.CreateRectangleLoop("urban_east_loop", -80.0, 80.0, 330.0, 570.0, 11.0),
+            TrafficLane.CreateRectangleLoop("urban_west_loop", -160.0, 0.0, 410.0, 570.0, 10.0),
+            TrafficLane.CreateRectangleLoop("highway_loop", 320.0, 1000.0, -7.0, 7.0, 16.0),
+            TrafficLane.CreateRectangleLoop("port_lane_loop", -30.0, 30.0, -600.0, -280.0, 8.0)
+        };
     }
 
     /// <summary>One logical civilian vehicle slot; the engine layer binds a pooled PhysX vehicle to it.</summary>

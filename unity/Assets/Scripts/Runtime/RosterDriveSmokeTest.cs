@@ -5,6 +5,7 @@ using Blacktop.Core.Domain.GameFlow;
 using Blacktop.Core.Domain.Garage;
 using Blacktop.Core.Domain.Race;
 using Blacktop.Core.Physics;
+using Blacktop.Unity.Adapters;
 using UnityEngine;
 
 namespace Blacktop.Unity.Runtime
@@ -22,6 +23,7 @@ namespace Blacktop.Unity.Runtime
         public const string PartsFlagFileName = "blacktop_parts_smoke.flag";
         public const string DiagFlagFileName = "blacktop_diag_smoke.flag";
         public const string WorldFlagFileName = "blacktop_world_smoke.flag";
+        public const string TrafficFlagFileName = "blacktop_traffic_smoke.flag";
         private const float SettleSeconds = 0.8f;
         private const float DriveSeconds = 4.0f;
 
@@ -31,11 +33,13 @@ namespace Blacktop.Unity.Runtime
         public Phase2HudOverlay hudOverlay;
         public WorldZoneRuntime zoneRuntime;
         public VehicleGadgetController gadgetController;
+        public Phase2WorldEntitiesController worldEntities;
 
         public static string FlagPath => TempPath(FlagFileName);
         public static string PartsFlagPath => TempPath(PartsFlagFileName);
         public static string DiagFlagPath => TempPath(DiagFlagFileName);
         public static string WorldFlagPath => TempPath(WorldFlagFileName);
+        public static string TrafficFlagPath => TempPath(TrafficFlagFileName);
 
         private static string TempPath(string file) => Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Temp", file));
 
@@ -48,7 +52,8 @@ namespace Blacktop.Unity.Runtime
             bool parts = ConsumeFlag(PartsFlagPath) && domainController != null;
             bool diag = ConsumeFlag(DiagFlagPath) && domainController != null && hudOverlay != null;
             bool world = ConsumeFlag(WorldFlagPath) && zoneRuntime != null && flowController != null;
-            if (roster || parts || diag || world)
+            bool traffic = File.Exists(TrafficFlagPath);
+            if (roster || parts || diag || world || traffic)
                 StartCoroutine(RunAll(roster, parts, diag, world));
         }
 
@@ -63,11 +68,11 @@ namespace Blacktop.Unity.Runtime
         private IEnumerator RunAll(bool roster, bool parts, bool diag, bool world)
         {
             if (world)
-            {
                 yield return RunWorldZones();
-                if (!roster && !parts && !diag)
-                    yield break;
-            }
+            if (ConsumeFlag(TrafficFlagPath) && worldEntities != null && domainController != null && flowController != null)
+                yield return RunCivilianTraffic();
+            if (!roster && !parts && !diag)
+                yield break;
             if (roster)
                 yield return RunRoster();
             if (parts)
@@ -177,6 +182,75 @@ namespace Blacktop.Unity.Runtime
                 cam != null ? string.Format(inv, "({0:F1},{1:F1},{2:F1}) enabled={3}", cam.transform.position.x, cam.transform.position.y, cam.transform.position.z, cam.enabled) : "none",
                 hudOverlay != null ? hudOverlay.ActiveTab.ToString() : "n/a"));
             Debug.Log($"[U-04 WorldSmoke] done: {pass}/{total} PASS");
+        }
+
+        /// <summary>
+        /// U-05 check: Free Roam spawns the civilian pool, repeated deliberate rams on civilians keep the insurance risk
+        /// score unchanged while resetting the clean-driving distance, far-away civilians are recycled around the player,
+        /// and leaving Free Roam removes the pool. Logs <c>[U-05 TrafficSmoke]</c> lines.
+        /// </summary>
+        private IEnumerator RunCivilianTraffic()
+        {
+            CultureInfo inv = CultureInfo.InvariantCulture;
+            int pass = 0, total = 0;
+            void Check(string name, bool ok, string detail)
+            {
+                total++;
+                if (ok) pass++;
+                Debug.Log($"[U-05 TrafficSmoke] {(ok ? "PASS" : "FAIL")} {name}: {detail}");
+            }
+
+            flowController.ReturnToGarage();
+            yield return null;
+            flowController.EnterFreeRoam();
+            bridge.PhysxVehicle.TeleportAndReset(new Vector3(0f, 0.9f, 300f), Quaternion.identity);
+            bridge.SetExternalDriverOverride(new VehicleSimulationBridge.ExternalDriverOverride { Active = true, Brake = 1f });
+            yield return new WaitForSeconds(3f);
+            Check("pool spawned in Free Roam", worldEntities.ActiveCivilianCount == Phase2WorldEntitiesController.DefaultCivilianCount,
+                $"count={worldEntities.ActiveCivilianCount}");
+
+            double riskBefore = domainController.AccountRisk.InsuranceRiskScore;
+            int hitsBefore = domainController.LiveCivilianCollisionCount;
+            double cleanBeforeLastRam = 0.0;
+            for (int attempt = 0; attempt < 14 && domainController.LiveCivilianCollisionCount - hitsBefore < 5; attempt++)
+            {
+                Vector3 me = bridge.Simulation.CurrentState.Position.ToUnity();
+                if (!worldEntities.TryGetNearestCivilian(me, out Vector3 civPos, out Vector3 civFwd, out _))
+                    break;
+                Vector3 flatFwd = new Vector3(civFwd.x, 0f, civFwd.z).normalized;
+                if (flatFwd.sqrMagnitude < 1e-4f) flatFwd = Vector3.forward;
+                Vector3 start = civPos + flatFwd * 14f + Vector3.up * 0.6f; // in front of it, facing it (head-on ram)
+                bridge.PhysxVehicle.TeleportAndReset(start, Quaternion.LookRotation(-flatFwd, Vector3.up));
+                bridge.SetExternalDriverOverride(new VehicleSimulationBridge.ExternalDriverOverride { Active = true, Brake = 1f });
+                yield return new WaitForSeconds(0.4f);
+                cleanBeforeLastRam = domainController.AccountRisk.CleanDrivingDistanceMeters;
+                bridge.SetExternalDriverOverride(new VehicleSimulationBridge.ExternalDriverOverride { Active = true, Throttle = 1f });
+                yield return new WaitForSeconds(1.6f);
+            }
+            bridge.SetExternalDriverOverride(new VehicleSimulationBridge.ExternalDriverOverride { Active = true, Brake = 1f });
+            int hits = domainController.LiveCivilianCollisionCount - hitsBefore;
+            double riskAfter = domainController.AccountRisk.InsuranceRiskScore;
+            Check("rammed civilians several times", hits >= 3, $"liveCivilianHits={hits}");
+            Check("insurance risk unchanged by civilian hits", System.Math.Abs(riskAfter - riskBefore) < 1e-9,
+                string.Format(inv, "risk {0:F1} -> {1:F1} ({2})", riskBefore, riskAfter, domainController.AccountRisk.RiskTier));
+            Check("clean distance reset after hit", domainController.AccountRisk.CleanDrivingDistanceMeters < 60.0,
+                string.Format(inv, "clean distance now {0:F1} m (was {1:F1} m before last ram)",
+                    domainController.AccountRisk.CleanDrivingDistanceMeters, cleanBeforeLastRam));
+
+            int recyclesBefore = worldEntities.CivilianRecycleCount;
+            Vector3 far = new Vector3(960f, 0.9f, 0f);
+            bridge.PhysxVehicle.TeleportAndReset(far, Quaternion.LookRotation(Vector3.left, Vector3.up));
+            yield return new WaitForSeconds(2.5f);
+            float maxDist = worldEntities.MaxCivilianDistanceFrom(far);
+            Check("civilians recycle around the player", worldEntities.CivilianRecycleCount > recyclesBefore && maxDist <= 262f,
+                string.Format(inv, "recycled={0} maxDistance={1:F0} m", worldEntities.CivilianRecycleCount - recyclesBefore, maxDist));
+
+            bridge.ClearExternalDriverOverride();
+            flowController.ReturnToGarage();
+            yield return null;
+            Check("pool removed outside Free Roam", worldEntities.ActiveCivilianCount == 0, $"count={worldEntities.ActiveCivilianCount}");
+            bridge.ResetToSpawn();
+            Debug.Log($"[U-05 TrafficSmoke] done: {pass}/{total} PASS");
         }
 
         /// <summary>U-03 check: free diagnosis costs 0, comparison report costs credits (refused when short), paid AI is disabled and bills 0.</summary>

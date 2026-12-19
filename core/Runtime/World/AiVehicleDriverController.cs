@@ -59,6 +59,34 @@ namespace Blacktop.Core.World
             return ComputeSteerAndPedalsTowardDirection(in pursuerState, in desiredDir, desiredSpeedKph, maxThrottleScale);
         }
 
+        /// <summary>
+        /// U-05: pure-pursuit lane following for civilian traffic. Projects the vehicle onto <paramref name="lane"/>,
+        /// aims at the lane point <paramref name="lookaheadMeters"/> ahead and slows to 55 % of the target speed when the
+        /// aim point needs a sharp turn (rectangular lane corners). [Prototype / Non-Final — WORLD-CONTENT DEFERRED]
+        /// </summary>
+        public static VehicleInputFrame ComputeLaneFollowInput(
+            in VehiclePhysicalState state,
+            TrafficLane lane,
+            double targetSpeedKph,
+            double lookaheadMeters = 14.0)
+        {
+            if (lane == null)
+                throw new System.ArgumentNullException(nameof(lane));
+
+            double arc = lane.ProjectArc(state.Position);
+            Vec3 aim = lane.PositionAt(arc + System.Math.Max(4.0, lookaheadMeters), out _);
+            Vec3 cornerProbe = lane.PositionAt(arc + System.Math.Max(4.0, lookaheadMeters) * 2.2, out Vec3 farForward);
+            lane.PositionAt(arc, out Vec3 hereForward);
+
+            Vec3 toAim = aim - state.Position;
+            Vec3 flat = new Vec3(toAim.X, 0.0, toAim.Z);
+            Vec3 desiredDir = flat.LengthSquared > 1e-4 ? flat.Normalized() : hereForward;
+
+            bool cornerAhead = Vec3.Dot(hereForward, farForward) < 0.5 || (cornerProbe - aim).LengthSquared < 1e-6;
+            double speed = cornerAhead ? targetSpeedKph * 0.55 : targetSpeedKph;
+            return ComputeSteerAndPedalsTowardDirection(in state, in desiredDir, speed, 0.85);
+        }
+
         private static VehicleInputFrame ComputeSteerAndPedalsTowardDirection(
             in VehiclePhysicalState state,
             in Vec3 desiredDirWorld,
