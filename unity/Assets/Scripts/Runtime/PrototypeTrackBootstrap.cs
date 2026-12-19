@@ -451,6 +451,7 @@ namespace Blacktop.Unity.Runtime
             rosterSmoke.bridge = bridge;
             rosterSmoke.flowController = flowCtrl;
             rosterSmoke.domainController = domainCtrl;
+            rosterSmoke.hudOverlay = phase2Hud;
 
             bridge.Initialize(worldAdapter);
             gadgetCtrl.InitializeLoadout();

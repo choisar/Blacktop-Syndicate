@@ -20,15 +20,18 @@ namespace Blacktop.Unity.Runtime
     {
         public const string FlagFileName = "blacktop_roster_smoke.flag";
         public const string PartsFlagFileName = "blacktop_parts_smoke.flag";
+        public const string DiagFlagFileName = "blacktop_diag_smoke.flag";
         private const float SettleSeconds = 0.8f;
         private const float DriveSeconds = 4.0f;
 
         public VehicleSimulationBridge bridge;
         public GameSessionFlowController flowController;
         public Phase2DomainSessionController domainController;
+        public Phase2HudOverlay hudOverlay;
 
         public static string FlagPath => TempPath(FlagFileName);
         public static string PartsFlagPath => TempPath(PartsFlagFileName);
+        public static string DiagFlagPath => TempPath(DiagFlagFileName);
 
         private static string TempPath(string file) => Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Temp", file));
 
@@ -39,8 +42,9 @@ namespace Blacktop.Unity.Runtime
 
             bool roster = ConsumeFlag(FlagPath);
             bool parts = ConsumeFlag(PartsFlagPath) && domainController != null;
-            if (roster || parts)
-                StartCoroutine(RunAll(roster, parts));
+            bool diag = ConsumeFlag(DiagFlagPath) && domainController != null && hudOverlay != null;
+            if (roster || parts || diag)
+                StartCoroutine(RunAll(roster, parts, diag));
         }
 
         private static bool ConsumeFlag(string path)
@@ -51,12 +55,58 @@ namespace Blacktop.Unity.Runtime
             return true;
         }
 
-        private IEnumerator RunAll(bool roster, bool parts)
+        private IEnumerator RunAll(bool roster, bool parts, bool diag)
         {
             if (roster)
                 yield return RunRoster();
             if (parts)
                 yield return RunPartsLoop();
+            if (diag)
+                yield return RunDiagnosticTiers();
+        }
+
+        /// <summary>U-03 check: free diagnosis costs 0, comparison report costs credits (refused when short), paid AI is disabled and bills 0.</summary>
+        private IEnumerator RunDiagnosticTiers()
+        {
+            var garage = domainController.PlayerGarage;
+            int savedCredits = garage.Credits;
+            int pass = 0, total = 0;
+
+            void Check(string name, bool ok, string detail)
+            {
+                total++;
+                if (ok) pass++;
+                Debug.Log($"[U-03 DiagSmoke] {(ok ? "PASS" : "FAIL")} {name}: {detail}");
+            }
+
+            garage.Credits = 2000;
+            yield return DriveSample(3f, _ => { });
+            hudOverlay.SaveBaselineStint();
+            yield return DriveSample(3f, _ => { });
+
+            var free = hudOverlay.RunLiveDiagnosis();
+            Check("free NPC diagnosis costs 0", free != null && garage.Credits == 2000,
+                $"findings={(free != null ? free.Findings.Count : -1)}, credits={garage.Credits}");
+
+            int cost = hudOverlay.ComparisonReportCostCredits;
+            var report = hudOverlay.CompareWithBaseline();
+            Check("comparison report charges credits", report != null && garage.Credits == 2000 - cost,
+                $"cost={cost}, credits={garage.Credits}, deltas={(report != null ? report.Deltas.Count : -1)}");
+
+            garage.Credits = cost - 1;
+            var refused = hudOverlay.CompareWithBaseline();
+            Check("comparison refused when short", refused == null && garage.Credits == cost - 1,
+                $"credits={garage.Credits}, status='{hudOverlay.DiagnosticTierStatus}'");
+
+            var paid = hudOverlay.RequestPaidAiAdvice("why am I slow?");
+            Check("paid AI disabled, bills 0, no credits", paid != null
+                    && paid.Availability == Blacktop.Core.Diagnostics.PaidAdvisorAvailability.DisabledBillingDeferred
+                    && paid.BilledUnits == 0 && garage.Credits == cost - 1,
+                paid != null ? $"{paid.Availability}, billed={paid.BilledUnits}" : "null");
+
+            garage.Credits = savedCredits;
+            if (flowController != null) flowController.ReturnToGarage();
+            Debug.Log($"[U-03 DiagSmoke] done: {pass}/{total} PASS");
         }
 
         /// <summary>

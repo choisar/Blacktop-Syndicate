@@ -58,6 +58,10 @@ namespace Blacktop.Unity.Runtime
         private string _baselineLabel;
         private NpcEngineerDiagnosisReport _latestDiagnosis;
         private StandardizedComparisonReport _latestComparison;
+        // U-03 (T3-10): three diagnostic tiers — free NPC, credit comparison report, paid AI (disabled stub).
+        private readonly DiagnosticsTierService _diagTiers = new DiagnosticsTierService();
+        private string _diagTierStatus = string.Empty;
+        private PaidAiAdvisorResponse _lastPaidAdvice;
         private string _exportNote = string.Empty;
         private int _diagRunIndex;
 
@@ -99,10 +103,11 @@ namespace Blacktop.Unity.Runtime
             if (bridge == null || bridge.Simulation == null || bridge.TelemetryRecorder == null)
                 return null;
 
+            // Tier 1: free NPC engineer (never touches credits). The stint comparison is a paid tier (U-03), so it is
+            // no longer computed for free here.
             PlayerObservableTelemetryBundle bundle = CaptureCurrentBundle();
-            _latestDiagnosis = NpcEngineerDiagnosticEngine.Analyze(bundle);
-            if (_baselineBundle != null)
-                _latestComparison = StandardizedTelemetryReportBuilder.Compare(_baselineBundle, bundle, _baselineLabel, $"Current #{_diagRunIndex}");
+            _latestDiagnosis = _diagTiers.RunFreeNpcDiagnosis(bundle);
+            _diagTierStatus = "Free NPC diagnosis complete (0 Cr).";
             return _latestDiagnosis;
         }
 
@@ -121,13 +126,47 @@ namespace Blacktop.Unity.Runtime
             if (_baselineBundle == null || bridge == null || bridge.Simulation == null || bridge.TelemetryRecorder == null)
                 return null;
 
+            if (domainController == null)
+            {
+                _diagTierStatus = "Comparison report unavailable: no garage session.";
+                return null;
+            }
+
+            // Tier 2: comparison report bought with in-game credits (no charge if the build fails or credits are short).
             PlayerObservableTelemetryBundle candidate = CaptureCurrentBundle();
-            _latestComparison = StandardizedTelemetryReportBuilder.Compare(
+            var (result, report) = _diagTiers.PurchaseComparisonReport(
+                domainController.PlayerGarage,
                 _baselineBundle,
                 candidate,
                 _baselineLabel,
                 $"{bridge.Simulation.ActiveProfile.ProfileId} #{_diagRunIndex}");
+            if (result != DiagnosticPurchaseResult.Ok || report == null)
+            {
+                _diagTierStatus = string.Format(CultureInfo.InvariantCulture,
+                    "Comparison report needs {0} Cr (you have {1} Cr).",
+                    _diagTiers.ComparisonReportCostCredits, domainController.PlayerGarage.Credits);
+                return null;
+            }
+
+            _latestComparison = report;
+            _diagTierStatus = string.Format(CultureInfo.InvariantCulture,
+                "Comparison report purchased (-{0} Cr).", _diagTiers.ComparisonReportCostCredits);
             return _latestComparison;
+        }
+
+        public int ComparisonReportCostCredits => _diagTiers.ComparisonReportCostCredits;
+        public string DiagnosticTierStatus => _diagTierStatus;
+        public bool HasBaselineStint => _baselineBundle != null;
+
+        /// <summary>Tier 3: paid AI engineer. Billing is DEFERRED, so the offline stub answers "disabled" and bills 0.</summary>
+        public PaidAiAdvisorResponse RequestPaidAiAdvice(string question)
+        {
+            if (bridge == null || bridge.Simulation == null || bridge.TelemetryRecorder == null)
+                return null;
+            var (_, response) = _diagTiers.RequestPaidAdvice(CaptureCurrentBundle(), question);
+            _lastPaidAdvice = response;
+            _diagTierStatus = "Paid AI engineer is disabled in this build (AI-BILLING DEFERRED). No credits or money charged.";
+            return response;
         }
 
         private PlayerObservableTelemetryBundle CaptureCurrentBundle()
@@ -630,15 +669,35 @@ namespace Blacktop.Unity.Runtime
             GUILayout.Label("Grounded strictly in PlayerObservableTelemetryBundle (zero LLM cost, zero internal solver constants).", _smallStyle);
 
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Analyze Live Stint", GUILayout.Height(24f)))
+            if (GUILayout.Button("1. Free NPC Diagnosis", GUILayout.Height(24f)))
                 RunLiveDiagnosis();
             if (GUILayout.Button("Save Baseline", GUILayout.Height(24f)))
                 SaveBaselineStint();
-            if (GUILayout.Button("Compare vs Baseline", GUILayout.Height(24f)))
+            GUI.enabled = _baselineBundle != null && domainController != null
+                && domainController.PlayerGarage.Credits >= _diagTiers.ComparisonReportCostCredits;
+            if (GUILayout.Button(string.Format(inv, "2. Comparison Report ({0} Cr)", _diagTiers.ComparisonReportCostCredits), GUILayout.Height(24f)))
                 CompareWithBaseline();
+            GUI.enabled = true;
             if (_latestComparison != null && GUILayout.Button("Export .md", GUILayout.Height(24f)))
                 ExportComparisonMarkdown();
             GUILayout.EndHorizontal();
+
+            GUILayout.BeginHorizontal();
+            Color prevPaid = GUI.color;
+            GUI.color = new Color(0.62f, 0.62f, 0.66f);
+            if (GUILayout.Button("3. Paid AI Engineer — DISABLED (AI-BILLING DEFERRED)", GUILayout.Height(22f)))
+                RequestPaidAiAdvice("Explain my last stint.");
+            GUI.color = prevPaid;
+            GUILayout.EndHorizontal();
+            GUILayout.Label(
+                _baselineBundle == null
+                    ? "Comparison report: save a baseline stint first."
+                    : string.Format(inv, "Comparison report costs {0} Cr of in-game credits. The paid AI tier never uses credits.", _diagTiers.ComparisonReportCostCredits),
+                _smallStyle);
+            if (!string.IsNullOrEmpty(_diagTierStatus))
+                GUILayout.Label(_diagTierStatus, _badgeStyle);
+            if (_lastPaidAdvice != null)
+                GUILayout.Label(_lastPaidAdvice.AdviceMarkdown, _smallStyle);
 
             if (!string.IsNullOrEmpty(_exportNote))
                 GUILayout.Label(_exportNote, _smallStyle);

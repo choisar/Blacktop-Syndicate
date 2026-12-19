@@ -969,7 +969,7 @@ namespace Blacktop.Unity.Runtime
                 phase2Hud.SetDomainSubTab(Phase2DomainSubTab.PartsShop);
                 phase2Hud.OpenTab(Phase2HudTab.Domain);
             }
-            if (phase2Hud != null && GUILayout.Button("Engineer [F4]", GUILayout.Height(24f)))
+            if (phase2Hud != null && GUILayout.Button("Diagnosis [F4]", GUILayout.Height(24f)))
                 phase2Hud.OpenTab(Phase2HudTab.Engineer);
             GUILayout.EndHorizontal();
 
@@ -1312,6 +1312,10 @@ namespace Blacktop.Unity.Runtime
                 ReturnToGarage();
             GUI.color = prev;
             GUILayout.EndHorizontal();
+
+            // U-03: diagnostics menu from the result screen (free NPC / credit comparison report / paid AI disabled)
+            if (phase2Hud != null && GUILayout.Button("ENGINEER DIAGNOSIS [F4]  (Free NPC · Comparison Report · Paid AI off)", GUILayout.Height(26f)))
+                phase2Hud.OpenTab(Phase2HudTab.Engineer);
 
             GUILayout.EndArea();
         }
