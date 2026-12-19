@@ -54,6 +54,7 @@ namespace Blacktop.Unity.Runtime
         private readonly InsuranceDomainService _insuranceService = new InsuranceDomainService();
         private readonly PrototypeCollisionIntentEvaluator _intentEvaluator = new PrototypeCollisionIntentEvaluator();
         private readonly GarageRecoveryAndReliefService _garageService = new GarageRecoveryAndReliefService();
+        private readonly PartsShopService _partsShop = new PartsShopService();
         private readonly RaceScrutineeringAndResultService _raceService = new RaceScrutineeringAndResultService();
 
         private StreetNotorietyState _playerNotoriety = new StreetNotorietyState(PlayerDriverId);
@@ -95,7 +96,7 @@ namespace Blacktop.Unity.Runtime
                 {
                     new OwnedVehicleRecord(
                         vehicleId: PrimaryVehicleId,
-                        vehicleSpecId: "proto_rs30t_coupe",
+                        vehicleSpecId: VehicleSimulationBridge.DefaultRosterSpecId, // U-02: roster id so installed parts map to the driven spec
                         status: VehicleOperabilityStatus.Operable,
                         isReliefGrant: false,
                         resaleValueCredits: 18000,
@@ -165,6 +166,73 @@ namespace Blacktop.Unity.Runtime
             RefreshPoliceAllocation();
             SubscribeBridge();
             _initialized = true;
+            SyncPartLoadoutToVehicle();
+        }
+
+        // ---------------------------------------------------------------------------------------------
+        // U-02: Aftermarket parts shop / install loop (core PartsShopService + PartEffectComposer)
+        // ---------------------------------------------------------------------------------------------
+
+        public string LastPartsShopStatus { get; private set; } = string.Empty;
+
+        public OwnedVehicleRecord ActiveOwnedVehicle => _playerGarage.FindVehicle(ActiveVehicleId);
+
+        /// <summary>Loadout summary of the owned active vehicle (shown on the shop and scrutineering screens).</summary>
+        public PartLoadoutSummary ActiveLoadoutSummary
+        {
+            get
+            {
+                OwnedVehicleRecord v = ActiveOwnedVehicle;
+                return v != null
+                    ? PartEffectComposer.Summarize(v.InstalledParts)
+                    : PartEffectComposer.Summarize(Array.Empty<InstalledPartRecord>());
+            }
+        }
+
+        public PartsShopResult PurchasePart(string partId)
+        {
+            PartsShopResult r = _partsShop.TryPurchase(_playerGarage, partId);
+            ReportShop("Buy", partId, r);
+            return r;
+        }
+
+        public PartsShopResult InstallPart(string partId)
+        {
+            PartsShopResult r = _partsShop.TryInstall(_playerGarage, ActiveVehicleId, partId);
+            ReportShop("Install", partId, r);
+            if (r == PartsShopResult.Ok)
+                SyncPartLoadoutToVehicle();
+            return r;
+        }
+
+        public PartsShopResult UninstallPart(string partId)
+        {
+            PartsShopResult r = _partsShop.TryUninstall(_playerGarage, ActiveVehicleId, partId);
+            ReportShop("Remove", partId, r);
+            if (r == PartsShopResult.Ok)
+                SyncPartLoadoutToVehicle();
+            return r;
+        }
+
+        /// <summary>Pushes the owned active vehicle's installed parts into the bridge / PhysX vehicle.</summary>
+        public void SyncPartLoadoutToVehicle()
+        {
+            if (bridge == null)
+                return;
+            OwnedVehicleRecord v = ActiveOwnedVehicle;
+            if (v == null)
+                return;
+            bridge.ApplyOwnedPartLoadout(v.VehicleSpecId, v.InstalledParts);
+        }
+
+        private void ReportShop(string action, string partId, PartsShopResult result)
+        {
+            AftermarketPartDefinition def = AftermarketPartCatalog.Find(partId);
+            string name = def != null ? def.DisplayName : partId;
+            LastPartsShopStatus = result == PartsShopResult.Ok
+                ? $"{action} OK: {name}"
+                : $"{action} failed ({result}): {name}";
+            AppendFeed($"[SHOP] {LastPartsShopStatus}");
         }
 
         private void Start()
@@ -272,13 +340,26 @@ namespace Blacktop.Unity.Runtime
                 return null;
             }
 
-            VehicleConditionSnapshot condition = VehicleConditionSnapshot.FromSimulation(bridge.Simulation, ActiveVehicleId);
+            // U-02: installed aftermarket parts count toward scrutineering (tier cap + gadget-rack hardware ban).
+            PartLoadoutSummary loadout = bridge.IsOwnedLoadoutActive
+                ? ActiveLoadoutSummary
+                : PartEffectComposer.Summarize(Array.Empty<InstalledPartRecord>());
+            VehicleConditionSnapshot condition = VehicleConditionSnapshot.FromSimulation(
+                bridge.Simulation, ActiveVehicleId, highestPartTier: loadout.HighestPartTier);
             IReadOnlyList<MountedGadgetSpec> mountedGadgets = gadgetController != null
                 ? gadgetController.GetActiveMountedSpecsSnapshot()
                 : Array.Empty<MountedGadgetSpec>();
             OfficialRaceClassRules rules = OfficialRaceClassRules.CreatePrototypeStreetClassRules();
 
             ScrutineeringResult result = _raceService.EvaluateOfficialScrutineering(condition, mountedGadgets, rules);
+            if (loadout.HasTacticalGadgetHardware && !rules.AllowTacticalGadgets)
+            {
+                List<string> reasons = new List<string>(result.FailureReasons)
+                {
+                    "Tactical gadget rack installed; remove it in the Parts Shop before official scrutineering."
+                };
+                result = new ScrutineeringResult(false, reasons, result.ObservedConditionUnmodified);
+            }
             LastScrutineeringResult = result;
 
             if (result.Passed)
@@ -784,6 +865,7 @@ namespace Blacktop.Unity.Runtime
 
                 _garageService.RegisterGarage(_playerGarage);
                 RefreshPoliceAllocation();
+                SyncPartLoadoutToVehicle(); // U-02: before condition restore so restored damage/wear stick
 
                 if (bridge != null && bridge.Simulation != null && snapshot.VehicleConditions.Count > 0)
                 {

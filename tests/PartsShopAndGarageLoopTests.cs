@@ -201,5 +201,25 @@ namespace Blacktop.Core.Tests
             GaragePersistenceSnapshot legacyBack = GaragePersistenceSerializer.Deserialize(legacy);
             Assert.Empty(legacyBack.Garage.PartInventory);
         }
+
+        [Fact]
+        public void ComposeSpec_CanFoldPartMassIntoBaseMass_ForUnityBridge()
+        {
+            (PlayerGarageState garage, OwnedVehicleRecord car) = NewGarage(20000);
+            PartsShopService shop = new PartsShopService();
+            Assert.Equal(PartsShopResult.Ok, shop.TryPurchase(garage, "am_turbo_stage2"));
+            Assert.Equal(PartsShopResult.Ok, shop.TryInstall(garage, car.VehicleId, "am_turbo_stage2"));
+            Assert.Equal(PartsShopResult.Ok, shop.TryPurchase(garage, "am_flywheel_light"));
+            Assert.Equal(PartsShopResult.Ok, shop.TryInstall(garage, car.VehicleId, "am_flywheel_light"));
+
+            VehicleSpec baseSpec = PrototypeVehicleCatalog.CreateEarly2000sTurboCoupeSpec();
+            VehicleSpec defaultComposed = PartEffectComposer.ComposeSpec(baseSpec, car.InstalledParts);
+            VehicleSpec folded = PartEffectComposer.ComposeSpec(baseSpec, car.InstalledParts, includePartMassInBaseMass: true);
+
+            Assert.Equal(baseSpec.BaseMassKg, defaultComposed.BaseMassKg, 9);
+            Assert.Equal(baseSpec.BaseMassKg + 14.0 - 4.0, folded.BaseMassKg, 9);
+            Assert.Equal(defaultComposed.TorqueCurveNmValues[3], folded.TorqueCurveNmValues[3], 9);
+            Assert.Equal(defaultComposed.EngineInertiaKgM2, folded.EngineInertiaKgM2, 9);
+        }
     }
 }

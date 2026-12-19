@@ -163,7 +163,16 @@ namespace Blacktop.Core.Domain.Garage
             return setup;
         }
 
-        public static VehicleSpec ComposeSpec(VehicleSpec baseSpec, IReadOnlyList<InstalledPartRecord> installedParts)
+        /// <param name="includePartMassInBaseMass">
+        /// When true, the aftermarket parts' added mass is folded into <see cref="VehicleSpec.BaseMassKg"/>
+        /// (minimum 1 kg) instead of being left for <see cref="ComposeSetup"/>. Used by the Unity bridge (U-02)
+        /// because the setup's mounted-mass slot is owned by the gadget loadout composer and is overwritten on
+        /// every gadget refresh. Default false keeps the original R02 behaviour.
+        /// </param>
+        public static VehicleSpec ComposeSpec(
+            VehicleSpec baseSpec,
+            IReadOnlyList<InstalledPartRecord> installedParts,
+            bool includePartMassInBaseMass = false)
         {
             if (baseSpec == null)
                 throw new ArgumentNullException(nameof(baseSpec));
@@ -195,7 +204,9 @@ namespace Blacktop.Core.Domain.Garage
             return new VehicleSpec(
                 vehicleId: baseSpec.VehicleId,
                 displayName: baseSpec.DisplayName,
-                baseMassKg: baseSpec.BaseMassKg,
+                baseMassKg: includePartMassInBaseMass
+                    ? System.Math.Max(1.0, baseSpec.BaseMassKg + Summarize(installedParts).TotalAddedMassKg)
+                    : baseSpec.BaseMassKg,
                 chassisHalfExtents: baseSpec.ChassisHalfExtents,
                 localCenterOfMassOffset: baseSpec.LocalCenterOfMassOffset,
                 principalInertiaKgM2: baseSpec.PrincipalInertiaKgM2,

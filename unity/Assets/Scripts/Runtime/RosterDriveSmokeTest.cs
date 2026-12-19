@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO;
 using Blacktop.Core.Domain.GameFlow;
 using Blacktop.Core.Domain.Garage;
+using Blacktop.Core.Domain.Race;
 using Blacktop.Core.Physics;
 using UnityEngine;
 
@@ -18,21 +19,129 @@ namespace Blacktop.Unity.Runtime
     public sealed class RosterDriveSmokeTest : MonoBehaviour
     {
         public const string FlagFileName = "blacktop_roster_smoke.flag";
+        public const string PartsFlagFileName = "blacktop_parts_smoke.flag";
         private const float SettleSeconds = 0.8f;
         private const float DriveSeconds = 4.0f;
 
         public VehicleSimulationBridge bridge;
         public GameSessionFlowController flowController;
+        public Phase2DomainSessionController domainController;
 
-        public static string FlagPath => Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Temp", FlagFileName));
+        public static string FlagPath => TempPath(FlagFileName);
+        public static string PartsFlagPath => TempPath(PartsFlagFileName);
+
+        private static string TempPath(string file) => Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Temp", file));
 
         private void Start()
         {
-            if (!Application.isEditor || bridge == null || !File.Exists(FlagPath))
+            if (!Application.isEditor || bridge == null)
                 return;
 
-            try { File.Delete(FlagPath); } catch (IOException) { }
-            StartCoroutine(RunRoster());
+            bool roster = ConsumeFlag(FlagPath);
+            bool parts = ConsumeFlag(PartsFlagPath) && domainController != null;
+            if (roster || parts)
+                StartCoroutine(RunAll(roster, parts));
+        }
+
+        private static bool ConsumeFlag(string path)
+        {
+            if (!File.Exists(path))
+                return false;
+            try { File.Delete(path); } catch (IOException) { }
+            return true;
+        }
+
+        private IEnumerator RunAll(bool roster, bool parts)
+        {
+            if (roster)
+                yield return RunRoster();
+            if (parts)
+                yield return RunPartsLoop();
+        }
+
+        /// <summary>
+        /// U-02 check: buy + install Stage 2 turbo on the owned RS-30T (Garage Hub), confirm the live spec torque and
+        /// scrutineering tier change, confirm the gadget rack fails scrutineering, drive 10 s with and without the turbo,
+        /// then remove everything and restore credits. Logs <c>[U-02 PartsSmoke]</c> lines.
+        /// </summary>
+        private IEnumerator RunPartsLoop()
+        {
+            CultureInfo inv = CultureInfo.InvariantCulture;
+            yield return new WaitForSeconds(0.3f);
+
+            if (!bridge.IsOwnedLoadoutActive)
+                bridge.SwitchVehicleSpec(VehicleSimulationBridge.DefaultRosterSpecId, respawnAtSpawnPoint: true);
+
+            var garage = domainController.PlayerGarage;
+            int savedCredits = garage.Credits;
+            garage.Credits = 50000;
+            int pass = 0, total = 0;
+
+            void Check(string name, bool ok, string detail)
+            {
+                total++;
+                if (ok) pass++;
+                Debug.Log($"[U-02 PartsSmoke] {(ok ? "PASS" : "FAIL")} {name}: {detail}");
+            }
+
+            double stockPeak = MaxTorque(bridge.Simulation.Spec);
+            double stockSpeed = 0.0;
+            yield return DriveSample(10f, v => stockSpeed = v);
+
+            if (flowController != null) flowController.ReturnToGarage();
+            yield return null;
+
+            var buy = domainController.PurchasePart("am_turbo_stage2");
+            var install = domainController.InstallPart("am_turbo_stage2");
+            double tunedPeak = MaxTorque(bridge.Simulation.Spec);
+            Check("buy+install stage2", buy == PartsShopResult.Ok && install == PartsShopResult.Ok, $"{buy}/{install}");
+            Check("live spec torque x1.25", System.Math.Abs(tunedPeak / stockPeak - 1.25) < 1e-6,
+                string.Format(inv, "{0:F0} -> {1:F0} Nm", stockPeak, tunedPeak));
+            Check("loadout tier 3", domainController.ActiveLoadoutSummary.HighestPartTier == 3, $"tier={domainController.ActiveLoadoutSummary.HighestPartTier}");
+
+            double tunedSpeed = 0.0;
+            yield return DriveSample(10f, v => tunedSpeed = v);
+            Check("stage2 faster over 10 s", tunedSpeed > stockSpeed + 0.5,
+                string.Format(inv, "stock {0:F1} km/h vs tuned {1:F1} km/h", stockSpeed, tunedSpeed));
+
+            if (flowController != null) flowController.ReturnToGarage();
+            yield return null;
+            domainController.PurchasePart("am_gadget_rack");
+            domainController.InstallPart("am_gadget_rack");
+            ScrutineeringResult sr = domainController.RunOfficialScrutineeringCheck();
+            bool rackReason = sr != null && !sr.Passed && string.Join("|", sr.FailureReasons).Contains("gadget rack");
+            Check("gadget rack fails scrutineering", rackReason, sr != null ? string.Join(" | ", sr.FailureReasons) : "null");
+
+            domainController.UninstallPart("am_gadget_rack");
+            domainController.UninstallPart("am_turbo_stage2");
+            double restoredPeak = MaxTorque(bridge.Simulation.Spec);
+            Check("remove restores stock torque", System.Math.Abs(restoredPeak - stockPeak) < 1e-6,
+                string.Format(inv, "{0:F0} Nm", restoredPeak));
+
+            // Leave the bought parts in inventory but restore the starting credits so the session is unchanged.
+            garage.Credits = savedCredits;
+            Debug.Log($"[U-02 PartsSmoke] done: {pass}/{total} PASS");
+        }
+
+        private IEnumerator DriveSample(float seconds, System.Action<double> report)
+        {
+            if (flowController != null && flowController.CurrentPhase == GameFlowPhase.GarageHub)
+                flowController.EnterFreeRoam();
+            bridge.ResetToSpawn();
+            bridge.SetExternalDriverOverride(new VehicleSimulationBridge.ExternalDriverOverride { Active = true });
+            yield return new WaitForSeconds(SettleSeconds);
+            bridge.SetExternalDriverOverride(new VehicleSimulationBridge.ExternalDriverOverride { Active = true, Throttle = 1f });
+            yield return new WaitForSeconds(seconds);
+            report(bridge.Simulation.CurrentState.SpeedKph);
+            bridge.ClearExternalDriverOverride();
+        }
+
+        private static double MaxTorque(VehicleSpec spec)
+        {
+            double m = 0.0;
+            for (int i = 0; i < spec.TorqueCurveNmValues.Length; i++)
+                if (spec.TorqueCurveNmValues[i] > m) m = spec.TorqueCurveNmValues[i];
+            return m;
         }
 
         private IEnumerator RunRoster()

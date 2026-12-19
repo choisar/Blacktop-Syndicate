@@ -450,6 +450,7 @@ namespace Blacktop.Unity.Runtime
             RosterDriveSmokeTest rosterSmoke = vehicleControllerObj.AddComponent<RosterDriveSmokeTest>();
             rosterSmoke.bridge = bridge;
             rosterSmoke.flowController = flowCtrl;
+            rosterSmoke.domainController = domainCtrl;
 
             bridge.Initialize(worldAdapter);
             gadgetCtrl.InitializeLoadout();

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Blacktop.Core.Domain.Garage;
 using Blacktop.Core.Events;
 using Blacktop.Core.Math;
@@ -53,6 +54,9 @@ namespace Blacktop.Unity.Runtime
         private const float VehicleSwitchLiftMeters = 0.35f;
         public const string DefaultRosterSpecId = "proto_coupe_rwd_30t";
         private string _activeRosterSpecId = DefaultRosterSpecId;
+        // U-02: aftermarket parts of the owned garage vehicle; applied only while that roster spec is driven.
+        private string _ownedLoadoutSpecId = DefaultRosterSpecId;
+        private IReadOnlyList<InstalledPartRecord> _ownedLoadoutParts = Array.Empty<InstalledPartRecord>();
         private TelemetryRecorder _telemetryRecorder;
         private UnityPhysxVehicleController _physxVehicle;
 
@@ -264,6 +268,11 @@ namespace Blacktop.Unity.Runtime
         {
             VehicleRosterEntry entry = VehicleRosterCatalog.Find(specId);
             VehicleSpec spec = entry != null ? entry.CreateSpec() : PrototypeVehicleCatalog.CreateEarly2000sTurboCoupeSpec();
+            if (string.Equals(specId, _ownedLoadoutSpecId, StringComparison.Ordinal) && _ownedLoadoutParts.Count > 0)
+            {
+                // Part mass goes into the spec: the setup's mounted-mass slot belongs to the gadget composer.
+                spec = PartEffectComposer.ComposeSpec(spec, _ownedLoadoutParts, includePartMassInBaseMass: true);
+            }
             VehicleSetup setup = PrototypeVehicleCatalog.CreateBaselineSetup();
             return new VehicleSimulation(spec, setup, profile, flags, _worldQuery, position.ToCore(), rotation.ToCore());
         }
@@ -318,6 +327,54 @@ namespace Blacktop.Unity.Runtime
             OnVehicleSpecSwitched?.Invoke(entry);
             OnVehicleReset?.Invoke();
             return true;
+        }
+
+        /// <summary>True when the driven roster spec is the owned garage vehicle, so its installed parts are active.</summary>
+        public bool IsOwnedLoadoutActive => string.Equals(_activeRosterSpecId, _ownedLoadoutSpecId, StringComparison.Ordinal);
+
+        /// <summary>
+        /// U-02: re-injects the owned vehicle's installed parts (<see cref="PartEffectComposer"/>) into the live
+        /// simulation and PhysX controller. The vehicle is rebuilt in place (pose kept, velocity zeroed) and its
+        /// structural damage / tire wear are carried over with <see cref="VehicleSimulation.RestorePersistedCondition"/>
+        /// (same uniform restore the garage save/load path uses), so changing parts never repairs the car.
+        /// Meant for the Garage Hub (stationary). When another roster car is being test-driven, the loadout is only
+        /// stored and takes effect when the owned spec is selected again.
+        /// </summary>
+        public void ApplyOwnedPartLoadout(string ownedRosterSpecId, IReadOnlyList<InstalledPartRecord> installedParts)
+        {
+            if (VehicleRosterCatalog.Find(ownedRosterSpecId) != null)
+                _ownedLoadoutSpecId = ownedRosterSpecId;
+            _ownedLoadoutParts = installedParts != null
+                ? new List<InstalledPartRecord>(installedParts)
+                : (IReadOnlyList<InstalledPartRecord>)Array.Empty<InstalledPartRecord>();
+
+            if (_simulation == null || _worldQuery == null || !IsOwnedLoadoutActive)
+                return;
+
+            VehiclePhysicalState pre = _simulation.CurrentState;
+            Vector3 position = _physxVehicle != null && _physxVehicle.Body != null ? _physxVehicle.Body.position : pre.Position.ToUnity();
+            Quaternion rotation = _physxVehicle != null && _physxVehicle.Body != null ? _physxVehicle.Body.rotation : pre.Orientation.ToUnity();
+
+            _simulation = CreateSimulationForRosterSpec(
+                _activeRosterSpecId,
+                _simulation.ActiveProfile,
+                _simulation.SessionCapabilities,
+                position,
+                rotation);
+            ResetTelemetryAndInputState();
+            _inputConditioner.Reset();
+            EnsurePhysxVehicleAttached();
+            if (_physxVehicle != null)
+                _physxVehicle.TeleportAndReset(position, rotation);
+
+            _simulation.RestorePersistedCondition(
+                pre.CumulativeStructuralDamageNormalized,
+                pre.FrontLeft.WearNormalized,
+                pre.FrontRight.WearNormalized,
+                pre.RearLeft.WearNormalized,
+                pre.RearRight.WearNormalized);
+
+            OnVehicleReset?.Invoke();
         }
 
         /// <summary>Cycles the roster in catalog order (+1 next, -1 previous).</summary>

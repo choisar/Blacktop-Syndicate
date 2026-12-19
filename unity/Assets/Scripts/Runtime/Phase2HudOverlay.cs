@@ -30,7 +30,8 @@ namespace Blacktop.Unity.Runtime
         HeistRace = 1,
         Insurance = 2,
         Garage = 3,
-        FactLog = 4
+        FactLog = 4,
+        PartsShop = 5
     }
 
     /// <summary>
@@ -712,6 +713,8 @@ namespace Blacktop.Unity.Runtime
                 SetDomainSubTab(Phase2DomainSubTab.Insurance);
             if (GUILayout.Button(_domainSubTab == Phase2DomainSubTab.Garage ? "Garage/Save*" : "Garage/Save", _subTabStyle, GUILayout.Height(22f)))
                 SetDomainSubTab(Phase2DomainSubTab.Garage);
+            if (GUILayout.Button(_domainSubTab == Phase2DomainSubTab.PartsShop ? "Parts Shop*" : "Parts Shop", _subTabStyle, GUILayout.Height(22f)))
+                SetDomainSubTab(Phase2DomainSubTab.PartsShop);
             if (GUILayout.Button(_domainSubTab == Phase2DomainSubTab.FactLog ? "Fact Log*" : "Fact Log", _subTabStyle, GUILayout.Height(22f)))
                 SetDomainSubTab(Phase2DomainSubTab.FactLog);
             GUILayout.EndHorizontal();
@@ -730,6 +733,9 @@ namespace Blacktop.Unity.Runtime
                     break;
                 case Phase2DomainSubTab.Garage:
                     DrawGarageSubTab(inv);
+                    break;
+                case Phase2DomainSubTab.PartsShop:
+                    DrawPartsShopSubTab(inv);
                     break;
                 case Phase2DomainSubTab.FactLog:
                     DrawFactLogSubTab();
@@ -1088,6 +1094,110 @@ namespace Blacktop.Unity.Runtime
                 GUILayout.EndHorizontal();
                 GUILayout.Space(4f);
             }
+        }
+
+        /// <summary>
+        /// U-02 garage parts shop: buy into inventory, install / remove on the owned active vehicle, and show the
+        /// <see cref="PartLoadoutSummary"/> that scrutineering uses. Install / remove rebuilds the vehicle in place,
+        /// so it is only offered in the Garage Hub (buying is always allowed).
+        /// </summary>
+        private void DrawPartsShopSubTab(CultureInfo inv)
+        {
+            PlayerGarageState garage = domainController.PlayerGarage;
+            OwnedVehicleRecord car = domainController.ActiveOwnedVehicle;
+            bool inGarage = flowController == null || flowController.CurrentPhase == GameFlowPhase.GarageHub;
+            // Lists are mutated only after the whole tab is laid out, so IMGUI control counts stay stable.
+            string pendingBuy = null, pendingInstall = null, pendingRemove = null;
+
+            GUILayout.Label("Aftermarket Parts Shop (T3-4)  [Prototype / Non-Final prices & effects]", _headerStyle);
+            GUILayout.Label(
+                string.Format(inv, "Credits: {0} Cr  |  Vehicle: {1} ({2})",
+                    garage.Credits,
+                    car != null ? car.VehicleId : "none",
+                    car != null ? car.VehicleSpecId : "-"),
+                _smallStyle);
+
+            PartLoadoutSummary sum = domainController.ActiveLoadoutSummary;
+            GUILayout.Label(
+                string.Format(inv, "Loadout: {0} aftermarket part(s) | Highest Tier {1} | Gadget Rack: {2} | Added Mass {3:+0.0;-0.0;0} kg",
+                    sum.AftermarketPartCount, sum.HighestPartTier, sum.HasTacticalGadgetHardware ? "YES (official grid banned)" : "no", sum.TotalAddedMassKg),
+                _badgeStyle);
+            if (bridge != null && !bridge.IsOwnedLoadoutActive)
+                GUILayout.Label("Test-driving another roster car: parts apply when you switch back to the owned car.", _smallStyle);
+            if (!inGarage)
+                GUILayout.Label("Install / remove is only available in the Garage Hub.", _smallStyle);
+            if (!string.IsNullOrEmpty(domainController.LastPartsShopStatus))
+                GUILayout.Label(domainController.LastPartsShopStatus, _smallStyle);
+
+            GUILayout.Space(4f);
+            GUILayout.Label("CATALOG", _headerStyle);
+            IReadOnlyList<AftermarketPartDefinition> catalog = AftermarketPartCatalog.All;
+            for (int i = 0; i < catalog.Count; i++)
+            {
+                AftermarketPartDefinition def = catalog[i];
+                GUILayout.BeginHorizontal();
+                GUILayout.Label(
+                    string.Format(inv, "{0} [{1}] T{2} — {3} Cr — {4}", def.DisplayName, def.Slot, def.Tier, def.PriceCredits, DescribePartEffect(def, inv)),
+                    _smallStyle);
+                GUI.enabled = garage.Credits >= def.PriceCredits;
+                if (GUILayout.Button("Buy", GUILayout.Width(56f), GUILayout.Height(20f)))
+                    pendingBuy = def.PartId;
+                GUI.enabled = true;
+                GUILayout.EndHorizontal();
+            }
+
+            GUILayout.Space(4f);
+            GUILayout.Label($"INVENTORY ({garage.PartInventory.Count})", _headerStyle);
+            for (int i = 0; i < garage.PartInventory.Count; i++)
+            {
+                InstalledPartRecord part = garage.PartInventory[i];
+                GUILayout.BeginHorizontal();
+                GUILayout.Label(part.DisplayName, _smallStyle);
+                GUI.enabled = inGarage && car != null;
+                if (GUILayout.Button("Install", GUILayout.Width(64f), GUILayout.Height(20f)))
+                    pendingInstall = part.PartId;
+                GUI.enabled = true;
+                GUILayout.EndHorizontal();
+            }
+
+            GUILayout.Space(4f);
+            GUILayout.Label("INSTALLED", _headerStyle);
+            if (car != null)
+            {
+                for (int i = 0; i < car.InstalledParts.Count; i++)
+                {
+                    InstalledPartRecord part = car.InstalledParts[i];
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label($"{part.DisplayName} ({part.Origin})", _smallStyle);
+                    if (part.Origin == PartOwnershipOrigin.PlayerAftermarket)
+                    {
+                        GUI.enabled = inGarage;
+                        if (GUILayout.Button("Remove", GUILayout.Width(64f), GUILayout.Height(20f)))
+                            pendingRemove = part.PartId;
+                        GUI.enabled = true;
+                    }
+                    GUILayout.EndHorizontal();
+                }
+            }
+
+            if (pendingBuy != null)
+                domainController.PurchasePart(pendingBuy);
+            if (pendingInstall != null)
+                domainController.InstallPart(pendingInstall);
+            if (pendingRemove != null)
+                domainController.UninstallPart(pendingRemove);
+        }
+
+        private static string DescribePartEffect(AftermarketPartDefinition def, CultureInfo inv)
+        {
+            List<string> parts = new List<string>();
+            if (System.Math.Abs(def.TorqueScale - 1.0) > 1e-9) parts.Add(string.Format(inv, "torque x{0:F2}", def.TorqueScale));
+            if (System.Math.Abs(def.BrakeTorqueScale - 1.0) > 1e-9) parts.Add(string.Format(inv, "brake x{0:F2}", def.BrakeTorqueScale));
+            if (System.Math.Abs(def.TireFrictionMuDelta) > 1e-9) parts.Add(string.Format(inv, "grip {0:+0.00;-0.00}", def.TireFrictionMuDelta));
+            if (System.Math.Abs(def.EngineInertiaScale - 1.0) > 1e-9) parts.Add(string.Format(inv, "engine inertia x{0:F2}", def.EngineInertiaScale));
+            if (System.Math.Abs(def.AddedMassKg) > 1e-9) parts.Add(string.Format(inv, "{0:+0;-0} kg", def.AddedMassKg));
+            if (def.IsTacticalGadgetHardware) parts.Add("gadget hardware");
+            return parts.Count > 0 ? string.Join(", ", parts) : "-";
         }
 
         private void DrawFactLogSubTab()

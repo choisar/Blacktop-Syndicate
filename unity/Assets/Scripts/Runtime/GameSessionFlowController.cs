@@ -828,7 +828,7 @@ namespace Blacktop.Unity.Runtime
 
         private void DrawGarageHubScreen(CultureInfo inv)
         {
-            Rect area = ComputeCenteredCardRect(maxWidth: 600f, topY: 58f, height: 610f, reserveRightCluster: true);
+            Rect area = ComputeCenteredCardRect(maxWidth: 600f, topY: 58f, height: 640f, reserveRightCluster: true);
             GUILayout.BeginArea(area, _cardStyle);
 
             GUILayout.Label("BLACKTOP SYNDICATE — GARAGE HUB", _titleStyle);
@@ -964,9 +964,28 @@ namespace Blacktop.Unity.Runtime
                 phase2Hud.SetDomainSubTab(Phase2DomainSubTab.Garage);
                 phase2Hud.OpenTab(Phase2HudTab.Domain);
             }
+            if (phase2Hud != null && GUILayout.Button("Parts Shop", GUILayout.Height(24f)))
+            {
+                phase2Hud.SetDomainSubTab(Phase2DomainSubTab.PartsShop);
+                phase2Hud.OpenTab(Phase2HudTab.Domain);
+            }
             if (phase2Hud != null && GUILayout.Button("Engineer [F4]", GUILayout.Height(24f)))
                 phase2Hud.OpenTab(Phase2HudTab.Engineer);
             GUILayout.EndHorizontal();
+
+            // U-02: loadout that scrutineering evaluates (tier cap / gadget rack ban)
+            if (domainController != null)
+            {
+                PartLoadoutSummary loadout = domainController.ActiveLoadoutSummary;
+                GUILayout.Label(
+                    string.Format(inv, "Inspection loadout: {0} aftermarket | Highest Tier {1} | Gadget Rack {2} | {3:+0.0;-0.0;0} kg{4}",
+                        loadout.AftermarketPartCount,
+                        loadout.HighestPartTier,
+                        loadout.HasTacticalGadgetHardware ? "INSTALLED (banned)" : "none",
+                        loadout.TotalAddedMassKg,
+                        bridge.IsOwnedLoadoutActive ? string.Empty : "  (test-drive car: owned parts inactive)"),
+                    _bodyStyle);
+            }
 
             GUILayout.EndArea();
         }
