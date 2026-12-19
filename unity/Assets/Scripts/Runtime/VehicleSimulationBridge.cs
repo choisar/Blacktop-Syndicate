@@ -198,6 +198,32 @@ namespace Blacktop.Unity.Runtime
             OnProfileSwitched?.Invoke();
         }
 
+        /// <summary>
+        /// U-04: switches to the profile a world zone is bound to (COMPETITIVE / STREET_ACTION) with that zone's session
+        /// capabilities. No-op when the profile and capabilities already match. Returns true when a switch happened.
+        /// </summary>
+        public bool SwitchToZoneProfile(string profileId, SessionCapabilityFlags capabilities)
+        {
+            if (_simulation == null)
+                return false;
+
+            PhysicsProfile target = string.Equals(profileId, PhysicsProfilePresets.CompetitiveId, StringComparison.Ordinal)
+                ? _competitiveProfile
+                : _streetActionProfile;
+            if (_simulation.ActiveProfile.ProfileId == target.ProfileId && _simulation.SessionCapabilities.Equals(capabilities))
+                return false;
+
+            _simulation.SwitchPhysicsProfile(target, capabilities);
+            if (_physxVehicle != null)
+            {
+                _physxVehicle.ActorContext = BuildPlayerActorContext();
+                _physxVehicle.SyncMassPropertiesFromSetup();
+            }
+
+            OnProfileSwitched?.Invoke();
+            return true;
+        }
+
         /// <summary>Applies a (cloned) setup to the live simulation; core recomputes mass properties.</summary>
         public void ApplyLiveSetup(VehicleSetup setup)
         {

@@ -171,6 +171,39 @@ namespace Blacktop.Core.World
                 street,
                 open);
         }
+
+        /// <summary>Half-size of the circuit block in <see cref="CreateRingCircuitPrototypeDistrict"/> (contains the 225 m outer wall).</summary>
+        public const double RingCircuitBlockHalfMeters = 240.0;
+
+        /// <summary>
+        /// U-04 scene layout built around the Phase 2 ring circuit that stays centred on the origin (radius 210 m,
+        /// outer wall 225 m), so race / heist / police code keeps its coordinates:
+        /// circuit block X,Z in [-240, 240]; urban grid north (Z 240..640); highway interchange east (X 240..1040);
+        /// port container yard south (Z -640..-240). Everything else falls back to STREET_ACTION open world.
+        /// Bindings follow <see cref="CreatePrototypeDistrict"/> (only the circuit block is COMPETITIVE / OfficialRace).
+        /// [Prototype / Non-Final — WORLD-CONTENT DEFERRED]
+        /// </summary>
+        public static WorldZoneLayout CreateRingCircuitPrototypeDistrict()
+        {
+            SessionCapabilityFlags open = SessionCapabilityFlags.OpenWorldAndHeistDirection;
+            string street = PhysicsProfilePresets.StreetActionId;
+            const double h = RingCircuitBlockHalfMeters;
+            return new WorldZoneLayout(
+                new[]
+                {
+                    new WorldZoneDefinition("zone_circuit", WorldZoneKind.OfficialCircuit, -h, h, -h, h,
+                        RoadSurfaceKind.Asphalt, SessionType.OfficialRace, PhysicsProfilePresets.CompetitiveId,
+                        SessionCapabilityFlags.OfficialRaceDirection),
+                    new WorldZoneDefinition("zone_urban", WorldZoneKind.UrbanGrid, -h, h, h, h + 400.0,
+                        RoadSurfaceKind.Asphalt, SessionType.OpenWorld, street, open),
+                    new WorldZoneDefinition("zone_highway", WorldZoneKind.HighwayInterchange, h, h + 800.0, -h, h,
+                        RoadSurfaceKind.Asphalt, SessionType.OpenWorld, street, open),
+                    new WorldZoneDefinition("zone_port", WorldZoneKind.PortContainerYard, -h, h, -h - 400.0, -h,
+                        RoadSurfaceKind.PortConcreteGravel, SessionType.VehicleActionHeist, street, open)
+                },
+                street,
+                open);
+        }
     }
 
     /// <summary>Emitted when a tracked vehicle changes zone (or leaves all zones).</summary>

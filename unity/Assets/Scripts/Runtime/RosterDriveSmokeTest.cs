@@ -21,6 +21,7 @@ namespace Blacktop.Unity.Runtime
         public const string FlagFileName = "blacktop_roster_smoke.flag";
         public const string PartsFlagFileName = "blacktop_parts_smoke.flag";
         public const string DiagFlagFileName = "blacktop_diag_smoke.flag";
+        public const string WorldFlagFileName = "blacktop_world_smoke.flag";
         private const float SettleSeconds = 0.8f;
         private const float DriveSeconds = 4.0f;
 
@@ -28,10 +29,13 @@ namespace Blacktop.Unity.Runtime
         public GameSessionFlowController flowController;
         public Phase2DomainSessionController domainController;
         public Phase2HudOverlay hudOverlay;
+        public WorldZoneRuntime zoneRuntime;
+        public VehicleGadgetController gadgetController;
 
         public static string FlagPath => TempPath(FlagFileName);
         public static string PartsFlagPath => TempPath(PartsFlagFileName);
         public static string DiagFlagPath => TempPath(DiagFlagFileName);
+        public static string WorldFlagPath => TempPath(WorldFlagFileName);
 
         private static string TempPath(string file) => Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Temp", file));
 
@@ -43,8 +47,9 @@ namespace Blacktop.Unity.Runtime
             bool roster = ConsumeFlag(FlagPath);
             bool parts = ConsumeFlag(PartsFlagPath) && domainController != null;
             bool diag = ConsumeFlag(DiagFlagPath) && domainController != null && hudOverlay != null;
-            if (roster || parts || diag)
-                StartCoroutine(RunAll(roster, parts, diag));
+            bool world = ConsumeFlag(WorldFlagPath) && zoneRuntime != null && flowController != null;
+            if (roster || parts || diag || world)
+                StartCoroutine(RunAll(roster, parts, diag, world));
         }
 
         private static bool ConsumeFlag(string path)
@@ -55,14 +60,115 @@ namespace Blacktop.Unity.Runtime
             return true;
         }
 
-        private IEnumerator RunAll(bool roster, bool parts, bool diag)
+        private IEnumerator RunAll(bool roster, bool parts, bool diag, bool world)
         {
+            if (world)
+            {
+                yield return RunWorldZones();
+                if (!roster && !parts && !diag)
+                    yield break;
+            }
             if (roster)
                 yield return RunRoster();
             if (parts)
                 yield return RunPartsLoop();
             if (diag)
                 yield return RunDiagnosticTiers();
+        }
+
+        /// <summary>
+        /// U-04 check: teleport through the four districts (zone ids, COMPETITIVE only on the circuit, port gravel grip
+        /// 0.82), drive out of the ring's north exit into the urban grid, then start the three existing modes on the
+        /// new map. Logs <c>[U-04 WorldSmoke]</c> lines.
+        /// </summary>
+        private IEnumerator RunWorldZones()
+        {
+            CultureInfo inv = CultureInfo.InvariantCulture;
+            int pass = 0, total = 0;
+            void Check(string name, bool ok, string detail)
+            {
+                total++;
+                if (ok) pass++;
+                Debug.Log($"[U-04 WorldSmoke] {(ok ? "PASS" : "FAIL")} {name}: {detail}");
+            }
+
+            yield return new WaitForSeconds(0.5f);
+            if (flowController.CurrentPhase == GameFlowPhase.GarageHub)
+                flowController.EnterFreeRoam();
+            bridge.SetExternalDriverOverride(new VehicleSimulationBridge.ExternalDriverOverride { Active = true, Brake = 1f });
+
+            (string Zone, Vector3 Pos, string Profile)[] stops =
+            {
+                ("zone_urban", new Vector3(0f, 0.9f, 440f), "STREET_ACTION"),
+                ("zone_circuit", new Vector3(-210f, 0.9f, 0f), "COMPETITIVE"),
+                ("zone_highway", new Vector3(640f, 0.9f, 0f), "STREET_ACTION"),
+                ("zone_port", new Vector3(0f, 0.9f, -440f), "STREET_ACTION"),
+            };
+            for (int i = 0; i < stops.Length; i++)
+            {
+                bridge.PhysxVehicle.TeleportAndReset(stops[i].Pos, Quaternion.identity);
+                yield return new WaitForSeconds(1.2f);
+                VehicleSimulation sim = bridge.Simulation;
+                string detail = string.Format(inv, "zone={0} profile={1} nitrous={2} grip={3:F2}",
+                    zoneRuntime.CurrentZoneId, sim.ActiveProfile.ProfileId, sim.SessionCapabilities.AllowNitrous,
+                    sim.CurrentState.FrontLeft.SurfaceFrictionScale);
+                bool ok = zoneRuntime.CurrentZoneId == stops[i].Zone && sim.ActiveProfile.ProfileId == stops[i].Profile;
+                if (stops[i].Zone == "zone_port")
+                    ok &= System.Math.Abs(sim.CurrentState.FrontLeft.SurfaceFrictionScale - 0.82) < 1e-3;
+                Check("teleport " + stops[i].Zone, ok, detail);
+            }
+
+            // Drive out of the north exit: start on the ring (circuit, COMPETITIVE) heading +Z at x = 0.
+            bridge.PhysxVehicle.TeleportAndReset(new Vector3(0f, 0.9f, 200f), Quaternion.identity);
+            yield return new WaitForSeconds(1.0f);
+            int switchesBefore = zoneRuntime.ProfileSwitchCount;
+            bridge.SetExternalDriverOverride(new VehicleSimulationBridge.ExternalDriverOverride { Active = true, Throttle = 1f });
+            yield return new WaitForSeconds(7f);
+            VehicleSimulation drove = bridge.Simulation;
+            Check("drive ring -> urban through north exit",
+                zoneRuntime.CurrentZoneId == "zone_urban" && drove.ActiveProfile.ProfileId == "STREET_ACTION"
+                    && zoneRuntime.ProfileSwitchCount > switchesBefore,
+                string.Format(inv, "pos=({0:F0},{1:F0}) zone={2} profile={3} note='{4}'",
+                    drove.CurrentState.Position.X, drove.CurrentState.Position.Z, zoneRuntime.CurrentZoneId,
+                    drove.ActiveProfile.ProfileId, zoneRuntime.LastTransitionNote));
+            bridge.ClearExternalDriverOverride();
+
+            // Existing modes still start on the new map (spawn / ring untouched).
+            PlayableGameMode[] modes = { PlayableGameMode.IllegalStreetRace, PlayableGameMode.ArmoredConvoyHeist, PlayableGameMode.OfficialCircuitRace };
+            for (int m = 0; m < modes.Length; m++)
+            {
+                flowController.ReturnToGarage();
+                yield return null;
+                bridge.Simulation.RestorePersistedCondition(0.0, 0.0, 0.0, 0.0, 0.0);
+                bool[] savedGadgets = null;
+                if (modes[m] == PlayableGameMode.OfficialCircuitRace && gadgetController != null)
+                {
+                    // Official scrutineering requires zero mounted gadgets (existing RACE-01 rule): strip them for this check.
+                    savedGadgets = new[] { gadgetController.equipHarpoon, gadgetController.equipWinch, gadgetController.equipRammingBumper,
+                        gadgetController.equipEmpEmitter, gadgetController.equipSmokeDispenser };
+                    gadgetController.equipHarpoon = gadgetController.equipWinch = gadgetController.equipRammingBumper =
+                        gadgetController.equipEmpEmitter = gadgetController.equipSmokeDispenser = false;
+                    gadgetController.RefreshLoadoutComposition();
+                }
+                bool started = flowController.StartGameMode(modes[m]);
+                yield return new WaitForSeconds(4.5f);
+                bool running = flowController.CurrentPhase == GameFlowPhase.ActiveRun && flowController.ActiveMode == modes[m];
+                Check("mode " + modes[m], started && running,
+                    $"started={started} phase={flowController.CurrentPhase} mode={flowController.ActiveMode} profile={bridge.Simulation.ActiveProfile.ProfileId}");
+                if (savedGadgets != null)
+                {
+                    flowController.ReturnToGarage();
+                    gadgetController.equipHarpoon = savedGadgets[0];
+                    gadgetController.equipWinch = savedGadgets[1];
+                    gadgetController.equipRammingBumper = savedGadgets[2];
+                    gadgetController.equipEmpEmitter = savedGadgets[3];
+                    gadgetController.equipSmokeDispenser = savedGadgets[4];
+                    gadgetController.RefreshLoadoutComposition();
+                }
+            }
+
+            flowController.ReturnToGarage();
+            Debug.Log($"[U-04 WorldSmoke] done: {pass}/{total} PASS");
         }
 
         /// <summary>U-03 check: free diagnosis costs 0, comparison report costs credits (refused when short), paid AI is disabled and bills 0.</summary>
