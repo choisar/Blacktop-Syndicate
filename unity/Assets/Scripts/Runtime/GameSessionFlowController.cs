@@ -866,6 +866,20 @@ namespace Blacktop.Unity.Runtime
                     sim.ActiveProfile.ProfileId),
                 _bodyStyle);
 
+            // U-01 test-drive vehicle switcher (roster of 4: FWD / RWD / AWD / RWD). Ownership is unchanged (U-02).
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("< Prev Car", GUILayout.Width(96f), GUILayout.Height(24f)))
+                bridge.CycleRosterVehicle(-1);
+            VehicleRosterEntry rosterEntry = bridge.ActiveRosterEntry;
+            GUILayout.Label(
+                rosterEntry != null
+                    ? string.Format(inv, "Test Drive: {0} [{1}]  {2:N0} Cr", rosterEntry.DisplayName, rosterEntry.Drivetrain, rosterEntry.BaseValueCredits)
+                    : "Test Drive: " + sim.Spec.DisplayName,
+                _bodyStyle);
+            if (GUILayout.Button("Next Car > [C]", GUILayout.Width(110f), GUILayout.Height(24f)))
+                bridge.CycleRosterVehicle(1);
+            GUILayout.EndHorizontal();
+
             if (!string.IsNullOrEmpty(_garageMessage))
             {
                 Color prev = GUI.color;

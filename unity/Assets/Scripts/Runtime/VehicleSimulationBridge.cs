@@ -1,4 +1,5 @@
 using System;
+using Blacktop.Core.Domain.Garage;
 using Blacktop.Core.Events;
 using Blacktop.Core.Math;
 using Blacktop.Core.Physics;
@@ -49,6 +50,9 @@ namespace Blacktop.Unity.Runtime
         private PhysicsProfile _competitiveProfile;
         private PhysicsProfile _streetActionProfile;
         private VehicleSimulation _simulation;
+        private const float VehicleSwitchLiftMeters = 0.35f;
+        public const string DefaultRosterSpecId = "proto_coupe_rwd_30t";
+        private string _activeRosterSpecId = DefaultRosterSpecId;
         private TelemetryRecorder _telemetryRecorder;
         private UnityPhysxVehicleController _physxVehicle;
 
@@ -71,6 +75,13 @@ namespace Blacktop.Unity.Runtime
 
         /// <summary>Raised after resetting VehicleSetup back to baseline.</summary>
         public event Action OnSetupReset;
+
+        /// <summary>Raised after the player vehicle spec was swapped to another roster entry (U-01 test-drive switcher).</summary>
+        public event Action<VehicleRosterEntry> OnVehicleSpecSwitched;
+
+        /// <summary>Roster spec id currently driven by the player (defaults to the RS-30T baseline coupe).</summary>
+        public string ActiveRosterSpecId => _activeRosterSpecId;
+        public VehicleRosterEntry ActiveRosterEntry => VehicleRosterCatalog.Find(_activeRosterSpecId);
 
         public VehicleSimulation Simulation => _simulation;
         public TelemetryRecorder TelemetryRecorder => _telemetryRecorder;
@@ -230,23 +241,108 @@ namespace Blacktop.Unity.Runtime
             _competitiveProfile = PhysicsProfilePresets.CreatePrototypeCompetitive();
             _streetActionProfile = PhysicsProfilePresets.CreatePrototypeStreetAction();
 
-            VehicleSpec spec = PrototypeVehicleCatalog.CreateEarly2000sTurboCoupeSpec();
-            VehicleSetup setup = PrototypeVehicleCatalog.CreateBaselineSetup();
-
             PhysicsProfile initialProfile = startInStreetActionProfile ? _streetActionProfile : _competitiveProfile;
             SessionCapabilityFlags initialFlags = startInStreetActionProfile
                 ? SessionCapabilityFlags.OpenWorldAndHeistDirection
                 : SessionCapabilityFlags.OfficialRaceDirection;
 
-            _simulation = new VehicleSimulation(
-                spec,
-                setup,
+            _simulation = CreateSimulationForRosterSpec(
+                _activeRosterSpecId,
                 initialProfile,
                 initialFlags,
-                _worldQuery,
-                spawnPosition.ToCore(),
-                Quaternion.Euler(spawnEulerDegrees).ToCore());
+                spawnPosition,
+                Quaternion.Euler(spawnEulerDegrees));
+            ResetTelemetryAndInputState();
+        }
 
+        private VehicleSimulation CreateSimulationForRosterSpec(
+            string specId,
+            PhysicsProfile profile,
+            SessionCapabilityFlags flags,
+            Vector3 position,
+            Quaternion rotation)
+        {
+            VehicleRosterEntry entry = VehicleRosterCatalog.Find(specId);
+            VehicleSpec spec = entry != null ? entry.CreateSpec() : PrototypeVehicleCatalog.CreateEarly2000sTurboCoupeSpec();
+            VehicleSetup setup = PrototypeVehicleCatalog.CreateBaselineSetup();
+            return new VehicleSimulation(spec, setup, profile, flags, _worldQuery, position.ToCore(), rotation.ToCore());
+        }
+
+        /// <summary>
+        /// U-01: swaps the player vehicle to another roster entry (FWD / RWD / AWD) in place.
+        /// A fresh core <see cref="VehicleSimulation"/> is created (damage, powertrain and telemetry start clean),
+        /// the active physics profile is kept, and the PhysX controller is re-initialized so collider, mass and
+        /// wheel mounts follow the new spec. The garage ownership record is not changed (test-drive switch only;
+        /// purchase/ownership wiring is U-02).
+        /// </summary>
+        public bool SwitchVehicleSpec(string specId, bool respawnAtSpawnPoint = false)
+        {
+            if (_simulation == null || _worldQuery == null)
+                return false;
+
+            VehicleRosterEntry entry = VehicleRosterCatalog.Find(specId);
+            if (entry == null)
+                return false;
+
+            Vector3 position = _physxVehicle != null && _physxVehicle.Body != null
+                ? _physxVehicle.Body.position
+                : _simulation.CurrentState.Position.ToUnity();
+            Quaternion rotation = _physxVehicle != null && _physxVehicle.Body != null
+                ? _physxVehicle.Body.rotation
+                : _simulation.CurrentState.Orientation.ToUnity();
+
+            if (respawnAtSpawnPoint)
+            {
+                position = spawnPosition;
+                rotation = Quaternion.Euler(spawnEulerDegrees);
+            }
+
+            // Keep heading only and lift slightly so a taller ride height (H-45) does not spawn inside the road.
+            Vector3 forward = Vector3.ProjectOnPlane(rotation * Vector3.forward, Vector3.up);
+            Quaternion uprightRot = forward.sqrMagnitude > 1e-4f ? Quaternion.LookRotation(forward.normalized, Vector3.up) : Quaternion.identity;
+            position += Vector3.up * VehicleSwitchLiftMeters;
+
+            _activeRosterSpecId = entry.SpecId;
+            _simulation = CreateSimulationForRosterSpec(
+                entry.SpecId,
+                _simulation.ActiveProfile,
+                _simulation.SessionCapabilities,
+                position,
+                uprightRot);
+            ResetTelemetryAndInputState();
+            _inputConditioner.Reset();
+            EnsurePhysxVehicleAttached();
+            if (_physxVehicle != null)
+                _physxVehicle.TeleportAndReset(position, uprightRot);
+
+            OnVehicleSpecSwitched?.Invoke(entry);
+            OnVehicleReset?.Invoke();
+            return true;
+        }
+
+        /// <summary>Cycles the roster in catalog order (+1 next, -1 previous).</summary>
+        public void CycleRosterVehicle(int direction)
+        {
+            var roster = VehicleRosterCatalog.All;
+            if (roster.Count == 0)
+                return;
+
+            int current = 0;
+            for (int i = 0; i < roster.Count; i++)
+            {
+                if (string.Equals(roster[i].SpecId, _activeRosterSpecId, StringComparison.Ordinal))
+                {
+                    current = i;
+                    break;
+                }
+            }
+
+            int next = ((current + direction) % roster.Count + roster.Count) % roster.Count;
+            SwitchVehicleSpec(roster[next].SpecId);
+        }
+
+        private void ResetTelemetryAndInputState()
+        {
             double fixedRateHz = Time.fixedDeltaTime > 1e-5f ? 1.0 / Time.fixedDeltaTime : 120.0;
             _telemetryRecorder = new TelemetryRecorder(fixedSimulationRateHz: fixedRateHz, sampleIntervalTicks: 6);
             _lastObservedTick = _simulation.CurrentState.Tick;
@@ -317,6 +413,10 @@ namespace Blacktop.Unity.Runtime
 
             if (Input.GetKeyDown(KeyCode.R))
                 ResetToSpawn();
+
+            // U-01 test-drive switcher: C = next roster vehicle (C-16 FWD -> RS-30T RWD -> H-45 AWD -> GT-50 RWD)
+            if (Input.GetKeyDown(KeyCode.C))
+                CycleRosterVehicle(1);
 
             if (Input.GetKeyDown(KeyCode.M))
                 autoShiftAssist = !autoShiftAssist;

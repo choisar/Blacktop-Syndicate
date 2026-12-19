@@ -288,7 +288,7 @@ namespace Blacktop.Unity.Runtime
             GUILayout.BeginArea(new Rect(14f, 14f, panelW, panelH), _cardStyle);
 
             GUILayout.Label("BLACKTOP SYNDICATE — Phase 2 Integrated Telemetry", _headerStyle);
-            GUILayout.Label($"Vehicle: {sim.Spec.DisplayName}  |  Tick: {s.Tick} ({s.ElapsedSeconds.ToString("F1", inv)} s)", _smallLabelStyle);
+            GUILayout.Label($"Vehicle: {sim.Spec.DisplayName} [{sim.Spec.Drivetrain}]  |  Tick: {s.Tick} ({s.ElapsedSeconds.ToString("F1", inv)} s)", _smallLabelStyle);
 
             Color prevColor = GUI.color;
             GUI.color = p.ProfileId == PhysicsProfilePresets.CompetitiveId
@@ -328,13 +328,15 @@ namespace Blacktop.Unity.Runtime
                 ExportCurrentTelemetry();
             if (GUILayout.Button("Reset [R]", _compactButtonStyle, GUILayout.MinWidth(66f), GUILayout.Height(24f)))
                 bridge.ResetToSpawn();
+            if (GUILayout.Button("Car [C]", _compactButtonStyle, GUILayout.MinWidth(60f), GUILayout.Height(24f)))
+                bridge.CycleRosterVehicle(1);
             if (GUILayout.Button("Hide [F1]", _compactButtonStyle, GUILayout.MinWidth(64f), GUILayout.Height(24f)))
                 _showTelemetryPanel = false;
             if (GUILayout.Button(_showSetupDrawer ? "Setup [F2]*" : "Setup [F2]", _compactButtonStyle, GUILayout.MinWidth(74f), GUILayout.Height(24f)))
                 _showSetupDrawer = !_showSetupDrawer;
             GUILayout.EndHorizontal();
 
-            GUILayout.Label("Keys: WASD Drive | Space E-Brake | G/H/V/B Gadgets | F4-F6 Phase 2 | U Mute", _smallLabelStyle);
+            GUILayout.Label("Keys: WASD Drive | Space E-Brake | C Car | G/H/V/B Gadgets | F4-F6 Phase 2 | U Mute", _smallLabelStyle);
             GUILayout.Label(_lastExportStatus, _smallLabelStyle);
 
             GUILayout.EndArea();

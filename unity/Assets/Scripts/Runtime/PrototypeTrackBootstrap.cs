@@ -348,19 +348,25 @@ namespace Blacktop.Unity.Runtime
             chassisRoot.layer = DefaultLayer;
             chassisRoot.transform.SetParent(vehicleControllerObj.transform, false);
 
-            MeshFilter lowerBodyMf = CreateSubdividedBox("LowerBody", chassisRoot.transform, new Vector3(0f, 0.08f, 0f), new Vector3(1.82f, 0.56f, 4.44f), 4, 3, 8, bodyMat);
-            MeshFilter cabinMf = CreateSubdividedBox("CabinGreenhouse", chassisRoot.transform, new Vector3(0f, 0.54f, -0.18f), new Vector3(1.48f, 0.46f, 2.05f), 3, 2, 4, cabinMat);
-            CreateBox("FrontSplitter", chassisRoot.transform, new Vector3(0f, -0.16f, 2.18f), new Vector3(1.84f, 0.08f, 0.24f), Quaternion.identity, accentMat, false);
-            GameObject frontBumperPart = CreateBox("FrontBumperPart", chassisRoot.transform, new Vector3(0f, -0.02f, 2.24f), new Vector3(1.82f, 0.22f, 0.16f), Quaternion.identity, accentMat, false);
-            GameObject hoodPart = CreateBox("HoodPanelPart", chassisRoot.transform, new Vector3(0f, 0.375f, 1.50f), new Vector3(1.42f, 0.05f, 1.24f), Quaternion.identity, hoodMat, false);
-            GameObject spoilerPart = CreateBox("RearSpoilerPart", chassisRoot.transform, new Vector3(0f, 0.54f, -2.06f), new Vector3(1.68f, 0.06f, 0.30f), Quaternion.identity, accentMat, false);
-            GameObject leftDoorPart = CreateBox("LeftDoorPart", chassisRoot.transform, new Vector3(-0.925f, 0.08f, 0.02f), new Vector3(0.06f, 0.44f, 1.32f), Quaternion.identity, doorMat, false);
-            GameObject rightDoorPart = CreateBox("RightDoorPart", chassisRoot.transform, new Vector3(0.925f, 0.08f, 0.02f), new Vector3(0.06f, 0.44f, 1.32f), Quaternion.identity, doorMat, false);
-            GameObject tailBar = CreateBox("TailBrakeLightBar", chassisRoot.transform, new Vector3(0f, 0.22f, -2.23f), new Vector3(1.56f, 0.10f, 0.05f), Quaternion.identity, brakeLightMat, false);
+            // U-01: body meshes live under a scalable "BodyShell" child so roster presets can resize the look per spec
+            // without touching the chassis BoxCollider (sized from VehicleSpec by UnityPhysxVehicleController).
+            GameObject bodyShell = new GameObject("BodyShell");
+            bodyShell.layer = IgnoreRaycastLayer;
+            bodyShell.transform.SetParent(chassisRoot.transform, false);
+
+            MeshFilter lowerBodyMf = CreateSubdividedBox("LowerBody", bodyShell.transform, new Vector3(0f, 0.08f, 0f), new Vector3(1.82f, 0.56f, 4.44f), 4, 3, 8, bodyMat);
+            MeshFilter cabinMf = CreateSubdividedBox("CabinGreenhouse", bodyShell.transform, new Vector3(0f, 0.54f, -0.18f), new Vector3(1.48f, 0.46f, 2.05f), 3, 2, 4, cabinMat);
+            CreateBox("FrontSplitter", bodyShell.transform, new Vector3(0f, -0.16f, 2.18f), new Vector3(1.84f, 0.08f, 0.24f), Quaternion.identity, accentMat, false);
+            GameObject frontBumperPart = CreateBox("FrontBumperPart", bodyShell.transform, new Vector3(0f, -0.02f, 2.24f), new Vector3(1.82f, 0.22f, 0.16f), Quaternion.identity, accentMat, false);
+            GameObject hoodPart = CreateBox("HoodPanelPart", bodyShell.transform, new Vector3(0f, 0.375f, 1.50f), new Vector3(1.42f, 0.05f, 1.24f), Quaternion.identity, hoodMat, false);
+            GameObject spoilerPart = CreateBox("RearSpoilerPart", bodyShell.transform, new Vector3(0f, 0.54f, -2.06f), new Vector3(1.68f, 0.06f, 0.30f), Quaternion.identity, accentMat, false);
+            GameObject leftDoorPart = CreateBox("LeftDoorPart", bodyShell.transform, new Vector3(-0.925f, 0.08f, 0.02f), new Vector3(0.06f, 0.44f, 1.32f), Quaternion.identity, doorMat, false);
+            GameObject rightDoorPart = CreateBox("RightDoorPart", bodyShell.transform, new Vector3(0.925f, 0.08f, 0.02f), new Vector3(0.06f, 0.44f, 1.32f), Quaternion.identity, doorMat, false);
+            GameObject tailBar = CreateBox("TailBrakeLightBar", bodyShell.transform, new Vector3(0f, 0.22f, -2.23f), new Vector3(1.56f, 0.10f, 0.05f), Quaternion.identity, brakeLightMat, false);
             Material nosFlameMat = CreateColoredMaterial("NitrousFlameMat", new Color(0.15f, 0.85f, 1.0f));
             GameObject nosFlameRoot = new GameObject("NitrousFlames");
             nosFlameRoot.layer = IgnoreRaycastLayer;
-            nosFlameRoot.transform.SetParent(chassisRoot.transform, false);
+            nosFlameRoot.transform.SetParent(bodyShell.transform, false);
             CreateBox("NosFlame_L", nosFlameRoot.transform, new Vector3(-0.52f, -0.06f, -2.45f), new Vector3(0.14f, 0.14f, 0.52f), Quaternion.identity, nosFlameMat, false);
             CreateBox("NosFlame_R", nosFlameRoot.transform, new Vector3(0.52f, -0.06f, -2.45f), new Vector3(0.14f, 0.14f, 0.52f), Quaternion.identity, nosFlameMat, false);
             nosFlameRoot.SetActive(false);
@@ -376,9 +382,9 @@ namespace Blacktop.Unity.Runtime
             // Mounted Phase 2 Tactical Gadget hardware visuals (toggled by SessionCapabilities & loadout)
             Material gadgetSteelMat = CreateColoredMaterial("GadgetSteelMat", new Color(0.24f, 0.27f, 0.32f));
             Material gadgetCyanMat = CreateColoredMaterial("GadgetCyanMat", new Color(0.14f, 0.88f, 1.0f));
-            GameObject mountedHarpoon = CreateBox("MountedHarpoonVisual", chassisRoot.transform, new Vector3(0f, 0.84f, 0.10f), new Vector3(0.42f, 0.16f, 0.72f), Quaternion.identity, gadgetCyanMat, false);
-            GameObject mountedWinch = CreateBox("MountedWinchVisual", chassisRoot.transform, new Vector3(0f, -0.06f, 2.24f), new Vector3(0.56f, 0.22f, 0.26f), Quaternion.identity, gadgetSteelMat, false);
-            GameObject mountedBumper = CreateBox("MountedBumperVisual", chassisRoot.transform, new Vector3(0f, -0.10f, 2.34f), new Vector3(1.88f, 0.28f, 0.20f), Quaternion.identity, gadgetSteelMat, false);
+            GameObject mountedHarpoon = CreateBox("MountedHarpoonVisual", bodyShell.transform, new Vector3(0f, 0.84f, 0.10f), new Vector3(0.42f, 0.16f, 0.72f), Quaternion.identity, gadgetCyanMat, false);
+            GameObject mountedWinch = CreateBox("MountedWinchVisual", bodyShell.transform, new Vector3(0f, -0.06f, 2.24f), new Vector3(0.56f, 0.22f, 0.26f), Quaternion.identity, gadgetSteelMat, false);
+            GameObject mountedBumper = CreateBox("MountedBumperVisual", bodyShell.transform, new Vector3(0f, -0.10f, 2.34f), new Vector3(1.88f, 0.28f, 0.20f), Quaternion.identity, gadgetSteelMat, false);
             mountedBumper.SetActive(false);
 
             VehicleGadgetController gadgetCtrl = vehicleControllerObj.AddComponent<VehicleGadgetController>();
@@ -433,6 +439,17 @@ namespace Blacktop.Unity.Runtime
             flowCtrl.telemetryHud = hud;
             flowCtrl.phase2Hud = phase2Hud;
             phase2Hud.flowController = flowCtrl;
+
+            VehicleRosterVisualPreset rosterVisuals = vehicleControllerObj.AddComponent<VehicleRosterVisualPreset>();
+            rosterVisuals.bridge = bridge;
+            rosterVisuals.bodyShell = bodyShell.transform;
+            rosterVisuals.bodyPaint = bodyMat;
+            rosterVisuals.hoodPaint = hoodMat;
+            rosterVisuals.doorPaint = doorMat;
+
+            RosterDriveSmokeTest rosterSmoke = vehicleControllerObj.AddComponent<RosterDriveSmokeTest>();
+            rosterSmoke.bridge = bridge;
+            rosterSmoke.flowController = flowCtrl;
 
             bridge.Initialize(worldAdapter);
             gadgetCtrl.InitializeLoadout();
