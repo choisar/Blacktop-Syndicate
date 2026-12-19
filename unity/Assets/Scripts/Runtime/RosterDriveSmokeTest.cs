@@ -168,6 +168,14 @@ namespace Blacktop.Unity.Runtime
             }
 
             flowController.ReturnToGarage();
+            yield return new WaitForSeconds(1.0f);
+            Camera cam = Camera.main;
+            Debug.Log(string.Format(inv,
+                "[U-04 WorldSmoke] end state: phase={0} mode={1} car=({2:F1},{3:F1},{4:F1}) cam={5} hudTab={6}",
+                flowController.CurrentPhase, flowController.ActiveMode,
+                bridge.Simulation.CurrentState.Position.X, bridge.Simulation.CurrentState.Position.Y, bridge.Simulation.CurrentState.Position.Z,
+                cam != null ? string.Format(inv, "({0:F1},{1:F1},{2:F1}) enabled={3}", cam.transform.position.x, cam.transform.position.y, cam.transform.position.z, cam.enabled) : "none",
+                hudOverlay != null ? hudOverlay.ActiveTab.ToString() : "n/a"));
             Debug.Log($"[U-04 WorldSmoke] done: {pass}/{total} PASS");
         }
 
